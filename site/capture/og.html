@@ -1,0 +1,40 @@
+<!doctype html>
+<!-- The social card (static/og.png), 1200x630: rendered by og.mjs. -->
+<html>
+<head>
+<meta charset="utf-8" />
+<style>
+	@font-face { font-family: 'Geist'; src: url('../node_modules/@fontsource-variable/geist/files/geist-latin-wght-normal.woff2') format('woff2'); font-weight: 100 900; }
+	@font-face { font-family: 'Inter'; src: url('../node_modules/@fontsource-variable/inter/files/inter-latin-wght-normal.woff2') format('woff2'); font-weight: 100 900; }
+	html, body { margin: 0; }
+	body {
+		width: 1200px; height: 630px; overflow: hidden; position: relative;
+		background:
+			radial-gradient(55% 60% at 30% 0%, rgb(202 220 252 / 0.55), transparent 72%),
+			radial-gradient(45% 55% at 100% 100%, rgb(255 216 176 / 0.4), transparent 70%),
+			radial-gradient(40% 50% at 0% 100%, rgb(246 184 200 / 0.3), transparent 70%),
+			#f5f3f1;
+		font-family: 'Inter', sans-serif; color: #0c0a09;
+	}
+	.text { position: absolute; left: 72px; top: 86px; width: 430px; }
+	.fox { width: 92px; height: 92px; }
+	h1 { font-family: 'Geist', sans-serif; font-weight: 300; font-size: 84px; letter-spacing: -0.04em; line-height: 1; margin: 26px 0 18px; }
+	p { font-size: 27px; line-height: 1.35; color: #57524c; margin: 0; letter-spacing: -0.01em; }
+	.tag { position: absolute; left: 72px; bottom: 64px; font: 500 16px/1 'Inter'; color: #777169; letter-spacing: 0.01em; }
+	.shot {
+		position: absolute; left: 545px; top: 70px; width: 900px; border-radius: 20px; overflow: hidden;
+		box-shadow: 0 0 0 1px rgb(0 0 0 / 0.08), 0 30px 70px -20px rgb(60 40 20 / 0.35);
+	}
+	.shot img { display: block; width: 100%; }
+</style>
+</head>
+<body>
+	<div class="text">
+		<img class="fox" src="../static/logo-176.webp" alt="" />
+		<h1>Tomo</h1>
+		<p>A desktop app for Claude. Its bots browse, use your computer, and report back.</p>
+	</div>
+	<div class="tag">Free and open source · Windows and macOS</div>
+	<div class="shot"><img src="../static/shots/chat-light.webp" alt="" /></div>
+</body>
+</html>
