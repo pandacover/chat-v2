@@ -117,6 +117,8 @@ export class Jobs extends Context.Service<
           })
           yield* forget(orphans).pipe(Effect.ignore)
           changed()
+          // Its schedules went with it.
+          broadcaster.send({ type: 'schedules' })
         })
 
       // One summary at a time per job; a newer reply's replaces one still being written.
@@ -181,8 +183,13 @@ export class Jobs extends Context.Service<
 
       const setStatus = (jobId: string, status: JobStatus) =>
         Effect.gen(function* () {
-          yield* db.use((d) => d.setJobStatus(jobId, status))
+          // A finished job's schedules end with it (services/Scheduler.ts reads what is due from the database).
+          const cancelled = yield* db.use((d) => {
+            d.setJobStatus(jobId, status)
+            return status === 'done' ? d.cancelJobSchedules(jobId, 'The job was finished.') : 0
+          })
           changed()
+          if (cancelled > 0) broadcaster.send({ type: 'schedules' })
           if (status === 'done') yield* FiberMap.run(archiving, jobId, archive(jobId))
         })
 

@@ -27,8 +27,9 @@ import type { McpServerInput } from '@shared/mcp'
 import { Usage } from './usage/Usage'
 import { Reconciler } from './services/Reconciler'
 import { Team } from './services/Team'
+import { Scheduler } from './services/Scheduler'
 
-export type MainServices = Db | Chat | Jobs | Team | Attachments | SettingsStore | McpStore | Agent | ElevenLabs | Browser | ComputerUse | Usage | Reconciler
+export type MainServices = Db | Chat | Jobs | Team | Scheduler | Attachments | SettingsStore | McpStore | Agent | ElevenLabs | Browser | ComputerUse | Usage | Reconciler
 
 const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const
 
@@ -229,6 +230,12 @@ const handlers: Record<string, Handler> = {
   'jobs:remove': (id) => Jobs.use((j) => j.remove(str(id, 'id'))),
   // The user takes approvals back from Tomo on a job (Tomo turns it on only when they tell it to).
   'jobs:stopApproving': (id) => Db.use((db) => db.use((d) => d.setJobApprover(str(id, 'id'), null))),
+
+  'schedules:list': (filter) => {
+    const f = (filter && typeof filter === 'object' ? filter : {}) as Record<string, unknown>
+    return Scheduler.use((s) => s.list({ ...(typeof f.jobId === 'string' ? { jobId: f.jobId } : {}), all: f.all === true }))
+  },
+  'schedules:cancel': (id) => Scheduler.use((s) => s.cancel(str(id, 'id'))),
 
   'memory:get': () => memoryView,
   'memory:add': (fact) => editMemory((d) => d.changeMemory({ add: [typedFact(fact)], update: [], remove: [] }, { kind: 'edited' })),

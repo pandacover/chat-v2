@@ -3,6 +3,7 @@ import { parseContentCached, type ArtifactBlock } from '@shared/artifacts'
 import type { ComputerDoing, ComputerMode, ComputerWait } from '@shared/computer'
 import type { UpdateState } from '@shared/types'
 import type { McpServerView } from '@shared/mcp'
+import type { Schedule } from '@shared/schedules'
 import type {
   Attachment,
   Bot,
@@ -102,8 +103,10 @@ class AppState {
   presence = $state<Record<string, Presence>>({})
   /** More than one bot: the roster, owners and the bots on each job show. */
   team = $derived(this.bots.length > 1)
-  /** The open job's bots, threads and notes, when a job's thread (or a bot's own thread on it) is open. */
+  /** The open job's bots, threads, notes and schedules, when a job's thread (or a bot's own thread on it) is open. */
   jobDetail = $state<JobDetail | null>(null)
+  /** Every active schedule (bots' own future work), soonest first. */
+  schedules = $state<Schedule[]>([])
   /** The primary bot's conversation is open (rather than a job's thread). */
   isPrimary = $derived(this.view?.session.kind === 'primary')
   /** Each job by its thread, for labelling turns and finding a thread's job. */
@@ -499,6 +502,7 @@ class AppState {
     void api.bots.presence().then((p) => (this.presence = p)).catch(() => {})
     addEventListener('beforeunload', () => this.saveDrafts())
     setInterval(() => (this.minute = Date.now()), 60_000)
+    void this.loadSchedules()
     const [, , , primary] = await Promise.all([this.refreshSessions(), this.loadSettings(), this.loadBots(), this.attempt(() => api.jobs.primary())])
     // The new chat's unsent draft (from before bots) is now said to the primary.
     const loose = this.drafts.get('')
@@ -520,6 +524,19 @@ class AppState {
     const servers = await this.attempt(f)
     if (servers) this.mcpServers = servers
     return servers !== undefined
+  }
+
+  async loadSchedules() {
+    const list = await this.attempt(() => api.schedules.list())
+    if (list) this.schedules = list
+  }
+
+  /** The user cancels a schedule (from the job's bar, or Settings › Scheduled). */
+  async cancelSchedule(id: string) {
+    const ended = await this.attempt(() => api.schedules.cancel(id))
+    if (ended !== undefined) this.toast('Schedule cancelled', 'info')
+    await this.loadSchedules()
+    if (this.jobDetail) await this.loadJobDetail(this.jobDetail.job.id)
   }
 
   async loadBots() {
@@ -560,6 +577,7 @@ class AppState {
   }
 
   private jobsTimer: ReturnType<typeof setTimeout> | undefined
+  private schedulesTimer: ReturnType<typeof setTimeout> | undefined
   async refreshJobs() {
     clearTimeout(this.jobsTimer)
     const jobs = await this.attempt(() => api.jobs.list())
@@ -684,10 +702,10 @@ class AppState {
     // chat's waits for it to come back.
     this.switchPanel(this.view?.session.id ?? '', view.session.id)
     this.view = view
-    // A job's thread, or a bot's own thread on it: the job bar shows its bots and notes.
+    // A job's thread, or a bot's own thread on it: the job bar shows its bots, notes and schedules.
     const jobId = view.session.kind === 'primary' ? null : view.session.jobId
     if (jobId !== this.jobDetail?.job.id) this.jobDetail = null
-    if (jobId && this.team) void this.loadJobDetail(jobId)
+    if (jobId) void this.loadJobDetail(jobId)
     // An open thread is read: whatever ended in it is in front of the user. The primary's own
     // thread on a job it handed itself stands for the job, so its shared thread is read with it.
     if (view.session.kind !== 'primary') this.markRead(view.session.id)
@@ -998,6 +1016,14 @@ class AppState {
     }
     if (e.type === 'bots') {
       void this.loadBots()
+      return
+    }
+    if (e.type === 'schedules') {
+      clearTimeout(this.schedulesTimer)
+      this.schedulesTimer = setTimeout(() => {
+        void this.loadSchedules()
+        if (this.jobDetail) void this.loadJobDetail(this.jobDetail.job.id)
+      }, 120)
       return
     }
     if (e.type === 'jobs') {

@@ -297,7 +297,7 @@
   style="background: var(--canvas-glow), var(--canvas)"
   class:voice={stage}
 >
-  {#if app.team && !app.isPrimary && view}<JobBar />{/if}
+  {#if (app.team || (app.jobDetail?.schedules.length ?? 0) > 0) && !app.isPrimary && view}<JobBar />{/if}
   {#if !app.isPrimary && view?.session.jobId}<ApproverStrip jobId={view.session.jobId} />{/if}
 
   {#if empty}

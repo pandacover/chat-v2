@@ -3,6 +3,7 @@ import type { ComputerDoing, ComputerMode, ComputerWait } from './computer'
 import type { UsageEvent, UsageShare, UsageView } from './usage'
 import type { ModuleId, Rules } from './rules'
 import type { McpCheck, McpImportResult, McpServerInput, McpServerView } from './mcp'
+import type { Schedule } from './schedules'
 
 export type Role = 'root' | 'system' | 'user' | 'assistant'
 
@@ -135,6 +136,8 @@ export interface JobDetail {
   /** The owner first, then the others in the order they joined. `threadId` is the bot's own thread on the job (none for the primary). */
   bots: Array<{ botId: string; threadId: string | null }>
   notes: MemoryRecord[]
+  /** Its active schedules (services/Scheduler.ts), soonest first. */
+  schedules: Schedule[]
 }
 
 export interface Session {
@@ -452,6 +455,8 @@ export type StreamEvent =
   | { type: 'jobs' }
   /** Bots changed outside Settings (the primary made or changed one): reload them. */
   | { type: 'bots' }
+  /** Schedules changed: one was made, ran, ended or was cancelled. */
+  | { type: 'schedules' }
   /** A thread changed outside a reply the window started: a bot posted, or a bot's reply began. */
   | { type: 'thread'; sessionId: string }
   /** What every bot is doing now. */
@@ -545,6 +550,12 @@ export interface Api {
     remove(id: string): Promise<void>
     /** Approvals on the job go to the user again, not Tomo. */
     stopApproving(id: string): Promise<void>
+  }
+  /** Bots' schedules (their own future work): listed, and cancelled by the user. */
+  schedules: {
+    /** The active ones, soonest first (every one, ended ones after, with `all`); a job's only when given. */
+    list(filter?: { jobId?: string; all?: boolean }): Promise<Schedule[]>
+    cancel(id: string): Promise<Schedule | null>
   }
   memory: {
     get(): Promise<MemoryView>

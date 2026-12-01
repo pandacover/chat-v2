@@ -22,6 +22,7 @@ import { PROGRESS_NOTES_MIGRATION, stuckStore } from './stuckStore'
 import { MEMORY_RECORDS_MIGRATION, makeMemoryStore } from './memoryStore'
 import { usageRows } from '../usage/rows'
 import { RECONCILER_MIGRATION, makeReconcilerDb } from './reconcilerDb'
+import { SCHEDULES_MIGRATION, makeSchedulesDb } from './schedulesDb'
 
 export { MEMORY_LIMIT, type MemoryChange } from './memoryStore'
 
@@ -204,7 +205,9 @@ export const MIGRATIONS: string[] = [
   // call to make). And the user's words letting Tomo approve for them on a job (Chat.ts's deputy).
   `alter table attachments add column video text;
   alter table attachments add column transcript text;
-  alter table jobs add column approves_for_user text;`
+  alter table jobs add column approves_for_user text;`,
+  // Schedules (services/Scheduler.ts): bots' own future work, and a row per run.
+  SCHEDULES_MIGRATION
 ]
 
 interface SessionRow {
@@ -956,6 +959,7 @@ export const makeDb = (file: string) => {
     ...stuckStore(run, all, memory.writeCheckpointNote),
     ...usageRows({ all, one, run }),
     ...makeReconcilerDb({ all, one, run, transaction, getSession, activePath }),
+    ...makeSchedulesDb({ all, one, run, transaction }),
     close: () => db.close()
   }
 }
