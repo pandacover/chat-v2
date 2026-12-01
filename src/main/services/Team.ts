@@ -29,7 +29,7 @@ import { parseContent } from '@shared/artifacts'
 import { splitSteps } from '@shared/steps'
 import { RULE_ITEMS } from '@shared/rules'
 import type { Bot, BotPatch, Job, JobDetail, Message, Post, Presence, Session } from '@shared/types'
-import { type DbError, type NotFound, errorMessage } from '../errors'
+import { type DbError, InvalidInput, type NotFound, errorMessage } from '../errors'
 import { ComputerUse, decideMode } from '../computer'
 import { exceeds } from '../agent/rules'
 import { bouncing } from '../agent/stuck'
@@ -81,6 +81,19 @@ export const presenceOf = (input: {
 
 const same = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase()
 
+/** What a due schedule delivers (Team.wake). */
+export interface WakeInput {
+  botId: string
+  /** Who it comes from (who made the schedule); the bot itself when null or gone. */
+  fromBotId: string | null
+  /** The job it wakes the bot on; null opens a new one. */
+  jobId: string | null
+  sessionId: string | null
+  text: string
+  /** A new job's title. */
+  title: string | null
+}
+
 export class Team extends Context.Service<
   Team,
   {
@@ -96,6 +109,13 @@ export class Team extends Context.Service<
      * with turns nothing answered yet is answered. Returns how many threads started a reply.
      */
     readonly resume: Effect.Effect<number, DbError>
+    /**
+     * A schedule came due (services/Scheduler.ts): `text` goes to `botId` as if `fromBotId` had
+     * written it. On a job: into `sessionId` when that is one of the job's threads, else the bot's
+     * own thread on it (posted in the job's shared thread too, as a message is). With no job: a
+     * new job for the bot, `text` its task, as start_job opens one. Returns the turn it made.
+     */
+    readonly wake: (input: WakeInput) => Effect.Effect<{ messageId: string; jobId: string; threadId: string }, DbError | NotFound | InvalidInput>
   }
 >()('chat-v2/Team') {
   static readonly layer = Layer.effect(
@@ -189,7 +209,7 @@ export class Team extends Context.Service<
           const turn = yield* chat.queue({ sessionId: thread.id, text, from: from.id, post: { kind, to: to.id, state: null }, attachmentIds: files })
           // Started a reply; reaches the one running there at its next tool call (Chat's steering); or waits for it to end.
           const state: 'started' | 'steering' | 'held' = turn.started ? 'started' : turn.steering ? 'steering' : 'held'
-          return { id: thread.id, state }
+          return { id: thread.id, state, messageId: turn.messageId }
         })
 
       /**
@@ -526,10 +546,12 @@ export class Team extends Context.Service<
             const requester = asked?.authorBotId ? d.getBot(asked.authorBotId) : undefined
             // What the reply made for whoever asked (a screenshot it saved) goes with its report.
             const files = (d.storedAttachmentsFor([reply.id]).get(reply.id) ?? []).map((a) => a.id)
-            return job?.threadId && bot ? { reply, job, bot, requester, files } : null
+            // A wake-up the bot scheduled for itself (services/Scheduler.ts): no one asked.
+            const selfWake = !!asked && d.isSelfWake(asked.id)
+            return job?.threadId && bot ? { reply, job, bot, requester, files, selfWake } : null
           })
           if (!info) return
-          const { reply, job, bot, requester, files } = info
+          const { reply, job, bot, requester, files, selfWake } = info
           // Quitting cuts replies off; they report when continued. A reply that asked another bot
           // reports once the answer is in.
           // Paused at a usage limit, it goes on by itself at the reset, and reports when it ends.
@@ -546,7 +568,12 @@ export class Team extends Context.Service<
                 : status === 'error'
                   ? `${bot.name}'s reply stopped on an error: ${reply.error ?? 'something went wrong.'}\n\nIts work so far is kept in its thread. To pick it up, message ${bot.id === requester.id ? 'the job' : bot.name} asking it to carry on: it continues from where it stopped.${said ? `\n\nSo far:\n${said}` : ''}`
                   : `${bot.name} was stopped.${said ? `\n\nSo far:\n${said}` : ''}`
-          if (!requester.isPrimary && bounced(job, bot, requester, text, 'report')) {
+          if (selfWake) {
+            // Its reply to its own wake-up is kept in the job's thread, for the user and the primary
+            // to read, and goes to no one: answering it would cost a reply for each run.
+            post(job, bot, text, { kind: 'report', to: bot.id, state: null }, false, files)
+            changed(job.threadId)
+          } else if (!requester.isPrimary && bounced(job, bot, requester, text, 'report')) {
             changed(job.threadId, sync((d) => d.primarySession().id))
           } else {
             post(job, bot, text, { kind: 'report', to: requester.id, state: null }, false, files)
@@ -587,13 +614,52 @@ export class Team extends Context.Service<
         return going.size
       })
 
+      const wake = (input: WakeInput) =>
+        Effect.gen(function* () {
+          const fail = (message: string) => Effect.fail(new InvalidInput({ message }))
+          const { bot, from, primary } = sync((d) => {
+            const bot = d.getBot(input.botId)
+            return { bot, from: (input.fromBotId ? d.getBot(input.fromBotId) : undefined) ?? bot, primary: d.primaryBot() }
+          })
+          if (!bot || !from) return yield* fail('Its bot is gone.')
+          // No job: a new one for the bot, as start_job opens one.
+          if (!input.jobId) {
+            const { job } = sync((d) => d.createJob({ title: titleFrom(input.title?.trim() || input.text), botId: bot.id, threadBotId: primary.id }))
+            post(job, from, input.text, { kind: 'task', to: bot.id, state: null })
+            const thread = yield* deliver(job, from, bot, input.text, 'task')
+            if (!thread) return yield* fail("The new job's thread couldn't be opened.")
+            changed(job.threadId, thread.id)
+            pushPresence()
+            return { messageId: thread.messageId, jobId: job.id, threadId: thread.id }
+          }
+          const job = sync((d) => d.getJob(input.jobId!))
+          if (!job?.threadId) return yield* fail('Its job is gone.')
+          // The thread it was set in, if it is still on the job; else the bot's own thread there.
+          const target = sync((d) => {
+            const given = input.sessionId ? d.getSession(input.sessionId) : undefined
+            if (given && given.jobId === job.id && given.kind !== 'primary') return given
+            if (bot.isPrimary) return d.workerThread(job.id, bot.id) ?? d.getSession(job.threadId!)
+            return d.workerThread(job.id, bot.id, true)
+          })
+          if (!target) return yield* fail("The bot's thread on the job couldn't be opened.")
+          const post_: Post = { kind: 'message', to: bot.id, state: null }
+          // A bot's own thread hears it as a message posted in the job's shared thread; the shared
+          // thread (where the primary answers the user directly) gets it as a turn of its own.
+          if (target.kind === 'worker') post(job, from, input.text, post_)
+          const turn = yield* chat.queue({ sessionId: target.id, text: input.text, from: from.id, post: post_ })
+          changed(job.threadId, target.id)
+          pushPresence()
+          return { messageId: turn.messageId, jobId: job.id, threadId: target.id }
+        })
+
       const bots = db.use((d) => d.listBots())
       return Team.of({
+        wake,
         presence: db.use(presenceWith),
         detail: (jobId) =>
           db.require('Job', (d) => {
             const job = d.getJob(jobId)
-            return job ? { job, bots: d.botsOnJob(jobId), notes: d.jobNotes(jobId) } : undefined
+            return job ? { job, bots: d.botsOnJob(jobId), notes: d.jobNotes(jobId), schedules: d.listSchedules({ jobId }) } : undefined
           }),
         createBot: (patch) =>
           db.use((d) => d.createBot(patch)).pipe(
@@ -605,6 +671,8 @@ export class Team extends Context.Service<
             for (const r of chat.running().filter((r) => r.botId === id)) yield* chat.stop(r.messageId)
             yield* db.use((d) => d.deleteBot(id))
             changed()
+            // Its schedules went with it.
+            broadcaster.send({ type: 'schedules' })
             pushPresence()
             return yield* bots
           }),

@@ -31,6 +31,7 @@ import { Usage } from './usage/Usage'
 import { Jobs } from './services/Jobs'
 import { Reconciler } from './services/Reconciler'
 import { Team } from './services/Team'
+import { Scheduler } from './services/Scheduler'
 import { ElevenLabs } from './services/ElevenLabs'
 import { videosLayer } from './services/Videos'
 import { probeVideo, videoFrames } from './video'
@@ -273,13 +274,15 @@ const makeRuntime = () => {
   )
   // Workers: the team tools, reports and presence (services/Team.ts), over the same Chat.
   const team = Team.layer.pipe(Layer.provide(Layer.mergeAll(chat, providers, computer)), Layer.provide(Layer.succeed(Broadcaster, broadcaster)))
+  // Bots' own future work (services/Scheduler.ts): the schedule tools, and the timer that runs them.
+  const scheduler = Scheduler.layer.pipe(Layer.provide(Layer.mergeAll(team, chat, providers)), Layer.provide(Layer.succeed(Broadcaster, broadcaster)))
   // The video tools (agent/video.ts): frames decoded in a short-lived worker view (video.ts), transcripts from Scribe.
   const videos = videosLayer({ probe: probeVideo, frames: videoFrames }).pipe(Layer.provide(Layer.mergeAll(chat, providers, computer)))
   // The daily memory review (reconciler.ts), when the app is idle.
   const reconciler = Reconciler.layer.pipe(Layer.provide(providers), Layer.provide(Layer.succeed(Broadcaster, broadcaster)))
   // The user's MCP servers as tool sets of replies (services/McpTools.ts).
   const mcpTools = mcpToolsLayer.pipe(Layer.provide(Layer.mergeAll(chat, providers, computer)))
-  return ManagedRuntime.make(Layer.mergeAll(jobs, team, videos, mcpTools, providers, computer, usage, reconciler))
+  return ManagedRuntime.make(Layer.mergeAll(jobs, team, scheduler, videos, mcpTools, providers, computer, usage, reconciler))
 }
 
 let runtime: ManagedRuntime.ManagedRuntime<MainServices | AppPaths, unknown> | null = null
@@ -404,7 +407,9 @@ app.whenReady().then(async () => {
   void rt.runPromise(
     Team.use((t) => t.resume).pipe(
       Effect.tap((n) => (n > 0 ? Effect.logInfo(`Answered held messages in ${n} threads`) : Effect.void)),
-      Effect.catchCause((cause) => Effect.logWarning(`Answering held messages failed: ${Cause.pretty(cause)}`))
+      Effect.catchCause((cause) => Effect.logWarning(`Answering held messages failed: ${Cause.pretty(cause)}`)),
+      // Then schedules: what came due while the app was closed runs once, and the timer is set.
+      Effect.andThen(Scheduler.use((s) => s.start))
     )
   )
 

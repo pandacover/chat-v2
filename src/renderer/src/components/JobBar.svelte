@@ -1,12 +1,14 @@
 <script lang="ts">
-  // The job view's strip under the top bar, once there are several bots: the bots on the job (each
-  // with its presence; a click opens its own thread, where you can talk to it), the job's status
-  // and what it has used, and its notes. Shown on the job's shared thread and on its bots' threads.
+  // The job view's strip under the top bar, once there are several bots (or the job has schedules):
+  // the bots on the job (each with its presence; a click opens its own thread, where you can talk to
+  // it), the job's status and what it has used, what its bots scheduled (each can be cancelled), and
+  // its notes. Shown on the job's shared thread and on its bots' threads.
   import { tip } from '@/lib/tooltip'
   import { pop } from '@/lib/motion'
   import { app } from '@/lib/store.svelte'
   import { meter } from '@/lib/meter.svelte'
   import { jobUsageLine, sharesLine } from '@shared/usage'
+  import { nextRunText, ruleText } from '@shared/schedules'
   import BotAvatar, { PRESENCE_LABELS } from './BotAvatar.svelte'
   import Icon from './Icon.svelte'
 
@@ -15,6 +17,8 @@
   const openId = $derived(app.view?.session.id ?? '')
 
   let notesOpen = $state(false)
+  let scheduledOpen = $state(false)
+  const schedules = $derived(detail?.schedules ?? [])
   let root: HTMLDivElement | undefined = $state()
 
   $effect(() => {
@@ -37,13 +41,13 @@
 
 <svelte:window
   onpointerdown={(e) => {
-    if (notesOpen && root && !root.contains(e.target as Node)) notesOpen = false
+    if ((notesOpen || scheduledOpen) && root && !root.contains(e.target as Node)) notesOpen = scheduledOpen = false
   }}
 />
 
 {#if detail && job}
   <div class="relative mx-auto flex w-full max-w-[760px] shrink-0 items-center gap-2 px-8 pt-3 pb-2" bind:this={root} data-job-bar>
-    <div class="flex min-w-0 items-center gap-1" aria-label="Bots on this job">
+    <div class="flex min-w-0 items-center gap-1 {app.team ? '' : 'hidden'}" aria-label="Bots on this job">
       {#each detail.bots as b (b.botId)}
         {@const bot = app.bots.find((x) => x.id === b.botId)}
         {#if bot}
@@ -64,11 +68,41 @@
     <span class="flex-1"></span>
     <span class="mono-label shrink-0 !text-[10.5px]">{job.status === 'open' ? 'Open' : 'Finished'}</span>
     {#if used}<span class="mono-stat min-w-0 truncate" use:tip={'What this job has used (shares of your plan are estimates)'}>{used}</span>{/if}
+    {#if schedules.length}
+      <button
+        class="btn quiet sm shrink-0 !h-7 !gap-1.5 !px-2.5 {scheduledOpen ? '!text-fg' : ''}"
+        aria-expanded={scheduledOpen}
+        use:tip={`Next: ${nextRunText(schedules[0]!.nextRunAt, app.minute)}`}
+        data-job-schedules-toggle
+        onclick={() => ((scheduledOpen = !scheduledOpen), (notesOpen = false))}
+      >
+        <Icon name="clock" size={13} />Scheduled<span class="text-fg-3 tabular-nums">{schedules.length}</span>
+      </button>
+    {/if}
+    {#if scheduledOpen && schedules.length}
+      <div class="glass-float absolute top-full right-8 z-40 mt-1 max-h-[min(420px,60vh)] w-[400px] max-w-[80vw] origin-top-right overflow-y-auto rounded-[14px] p-3" transition:pop={{ duration: 150 }} data-job-schedules>
+        <p class="px-1 pb-1.5 text-[12px] text-fg-3">Work the bots set for later. Each run wakes the bot with its message; nothing runs in between.</p>
+        {#each schedules as s (s.id)}
+          {@const bot = app.bots.find((b) => b.id === s.botId)}
+          <div class="flex items-start gap-2 px-1 py-2 [&+&]:border-t [&+&]:border-line" data-schedule={s.id}>
+            {#if bot}<BotAvatar {bot} size={20} />{/if}
+            <div class="min-w-0 flex-1">
+              <div class="mono-label mb-0.5 !text-[10.5px]">{nextRunText(s.nextRunAt, app.minute)} · {ruleText(s)}</div>
+              <p class="line-clamp-3 text-[13px] whitespace-pre-wrap text-fg-2">{s.message}</p>
+              {#if s.lastError}<p class="mt-0.5 text-[12px] text-danger">Last run failed: {s.lastError}</p>{/if}
+            </div>
+            <button class="icon-btn size-7 shrink-0 hover:!text-danger" use:tip={'Cancel this schedule'} aria-label="Cancel this schedule" data-schedule-cancel onclick={() => void app.cancelSchedule(s.id)}>
+              <Icon name="x" size={14} />
+            </button>
+          </div>
+        {/each}
+      </div>
+    {/if}
     <button
       class="btn quiet sm shrink-0 !h-7 !gap-1.5 !px-2.5 {notesOpen ? '!text-fg' : ''}"
       aria-expanded={notesOpen}
       data-job-notes-toggle
-      onclick={() => (notesOpen = !notesOpen)}
+      onclick={() => ((notesOpen = !notesOpen), (scheduledOpen = false))}
     >
       <Icon name="note" size={13} />Notes{#if detail.notes.length}<span class="text-fg-3 tabular-nums">{detail.notes.length}</span>{/if}
     </button>

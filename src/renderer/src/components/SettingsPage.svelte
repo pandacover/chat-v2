@@ -14,6 +14,7 @@
   import { meter } from '@/lib/meter.svelte'
   import BotsSettings from './BotsSettings.svelte'
   import McpSettings from './McpSettings.svelte'
+  import ScheduleSettings from './ScheduleSettings.svelte'
   import BotAvatar from './BotAvatar.svelte'
   import { takeSettingsTab } from '@/lib/settingsNav'
   import { mascotUrl } from './Mascot.svelte'
@@ -26,11 +27,12 @@
   let scrolled = $state(false)
 
   // One tab at a time, picked from the list on the left. Missing the API key it needs, the account comes first.
-  type Tab = 'bots' | 'connections' | 'model' | 'memory' | 'voice' | 'account' | 'usage' | 'appearance' | 'about'
+  type Tab = 'bots' | 'scheduled' | 'connections' | 'model' | 'memory' | 'voice' | 'account' | 'usage' | 'appearance' | 'about'
   const tabs: Array<{ id: Tab; label: string; icon: IconName }> = [
     { id: 'account', label: 'Account', icon: 'key' },
     { id: 'usage', label: 'Usage', icon: 'gauge' },
     { id: 'bots', label: 'Bots', icon: 'sliders' },
+    { id: 'scheduled', label: 'Scheduled', icon: 'clock' },
     { id: 'connections', label: 'Connections', icon: 'plug' },
     { id: 'model', label: 'Model', icon: 'sparkle' },
     { id: 'memory', label: 'Memory', icon: 'brain' },
@@ -439,6 +441,10 @@
 
       {#if tab === 'bots'}
         <BotsSettings onstatus={(s) => (status = s)} onconnections={() => show('connections')} />
+      {/if}
+
+      {#if tab === 'scheduled'}
+        <ScheduleSettings />
       {/if}
 
       {#if tab === 'connections'}

@@ -42,6 +42,10 @@ const api: Api = {
     stopApproving: (id) => call('jobs:stopApproving', id),
     remove: (id) => call('jobs:remove', id)
   },
+  schedules: {
+    list: (filter) => call('schedules:list', filter),
+    cancel: (id) => call('schedules:cancel', id)
+  },
   memory: {
     get: () => call('memory:get'),
     add: (fact) => call('memory:add', fact),
