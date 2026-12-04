@@ -14,8 +14,8 @@ import { type ChildProcess, spawn } from 'node:child_process'
 import { accessSync, constants, existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { readFile, readlink } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { basename, delimiter, dirname, extname, join, resolve as resolvePath } from 'node:path'
-import type { FileHit, Modifier, Platform, SearchQuery, ShotOptions, WindowInfo } from './types'
+import { basename, delimiter, dirname, join, resolve as resolvePath } from 'node:path'
+import { type FileHit, type Modifier, type Platform, type SearchQuery, type ShotOptions, type WindowInfo, comboParts, fileHit } from './types'
 
 /** Computer use needs an X11 display; Wayland sessions (even with XWayland's DISPLAY) are not supported. */
 export const linuxSupported = (env: NodeJS.ProcessEnv = process.env) => {
@@ -27,6 +27,9 @@ export const linuxSupported = (env: NodeJS.ProcessEnv = process.env) => {
 
 const NO_CONTROLS =
   "Reading controls isn't available on Linux yet. Use look_at_screen and click by pixel coordinates instead."
+const noControls = async (): Promise<never> => {
+  throw new Error(NO_CONTROLS)
+}
 
 /** Characters per xdotool call when typing: cancel() takes effect between chunks. */
 const TYPE_CHUNK = 24
@@ -216,7 +219,7 @@ const keyName = (k: string, last: boolean, strict: boolean): string => {
 
 const chord = (s: string, strict: boolean): string => {
   // "ctrl++" and "+" press the plus key.
-  const parts = s === '+' ? ['+'] : s.endsWith('++') ? [...s.slice(0, -2).split('+'), '+'] : s.split('+')
+  const parts = comboParts(s)
   if (parts.some((p) => !p)) throw new Error(`Can't read the key combination "${s}"`)
   return parts.map((p, i) => keyName(p, i === parts.length - 1, strict)).join('+')
 }
@@ -306,16 +309,8 @@ export const parseFindLine = (line: string): FileHit | null => {
   const [type, mtime, size, ...rest] = line.split('\t')
   const path = rest.join('\t')
   if (!path) return null
-  const folder = type === 'd'
   const t = Number(mtime)
-  return {
-    path,
-    name: basename(path),
-    kind: folder ? 'folder' : 'file',
-    ext: folder ? '' : extname(path).slice(1).toLowerCase(),
-    modified: Number.isFinite(t) ? new Date(t * 1000).toISOString() : null,
-    size: folder ? null : Number(size) || 0
-  }
+  return fileHit(path, type === 'd', Number.isFinite(t) ? new Date(t * 1000).toISOString() : null, Number(size) || 0)
 }
 
 /** Complete lines of find output: when find was cut off, the last line may be half a path. */
@@ -777,18 +772,10 @@ export const makeLinuxPlatform = (opts: {
       }
     },
     keys: async (combo) => void (await act(['key', '--clearmodifiers', ...toXdotoolKeys(combo)], { failOnStderr: /No such key name/i })),
-    uiTree: async () => {
-      throw new Error(NO_CONTROLS)
-    },
-    invoke: async () => {
-      throw new Error(NO_CONTROLS)
-    },
-    setValue: async () => {
-      throw new Error(NO_CONTROLS)
-    },
-    elementRect: async () => {
-      throw new Error(NO_CONTROLS)
-    },
+    uiTree: noControls,
+    invoke: noControls,
+    setValue: noControls,
+    elementRect: noControls,
     elementAt: async () => null,
     search: async (q) => {
       const limit = Math.min(Math.max(q.limit ?? 25, 1), 100)

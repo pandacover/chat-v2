@@ -5,8 +5,8 @@
 import { type ChildProcess, spawn } from 'node:child_process'
 import { mkdtemp, readFile, rm, stat } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
-import { basename, extname, join } from 'node:path'
-import type { FileHit, Modifier, Platform, SearchQuery, UiElement, WindowInfo } from './types'
+import { join } from 'node:path'
+import { type FileHit, type Modifier, type Platform, type SearchQuery, type UiElement, type WindowInfo, comboParts, fileHit } from './types'
 
 /** Called with every process the adapter starts (set by makeMacPlatform), so quitting can end them. */
 let track: (p: ChildProcess) => void = () => {}
@@ -114,7 +114,7 @@ const PUNCT_NAMES: Record<string, string> = {
  */
 export const macCombo = (combo: string): { mods: string[] } & ({ code: number } | { char: string }) => {
   const s = combo.toLowerCase().replace(/\s/g, '')
-  const parts = s === '+' ? ['+'] : s.endsWith('++') ? [...s.slice(0, -2).split('+'), '+'] : s.split('+')
+  const parts = comboParts(s)
   const mods = [...new Set(parts.filter((p) => MODIFIERS[p]).map((p) => MODIFIERS[p]!))]
   const keys = parts.filter((p) => p && !MODIFIERS[p])
   if (keys.length !== 1) throw new Error(keys.length ? `Press one key at a time with its modifiers, not "${combo}"` : `No key in combo ${combo}`)
@@ -129,6 +129,12 @@ export const macCombo = (combo: string): { mods: string[] } & ({ code: number } 
 /** CGEventFlags for click modifiers: cmd is Command (as in key combos). */
 const MOUSE_FLAGS: Record<Modifier, number> = { shift: 0x20000, ctrl: 0x40000, alt: 0x80000, cmd: 0x100000 }
 export const mouseFlags = (mods: ReadonlyArray<Modifier> = []) => mods.reduce((f, m) => f | (MOUSE_FLAGS[m] ?? 0), 0)
+
+/** Width and height of an image, as sips reports them (undefined where it doesn't). */
+const sipsSize = async (file: string) => {
+  const out = await run('sips', ['-g', 'pixelWidth', '-g', 'pixelHeight', file])
+  return [/pixelWidth:\s*(\d+)/.exec(out)?.[1], /pixelHeight:\s*(\d+)/.exec(out)?.[1]] as const
+}
 
 const mouse = (events: Array<[type: number, x: number, y: number, clickState?: number]>, button = 0, flags = 0) =>
   jxa<null>(`
@@ -190,6 +196,16 @@ export const makeMacPlatform = (opts: { ownerPid: number; track?: (p: ChildProce
   }
 
   const element = ids.get
+  /** A plain left click in the middle of a listed element. */
+  const clickElement = (el: UiElement) => {
+    const cx = el.x + el.width / 2
+    const cy = el.y + el.height / 2
+    return mouse([
+      [5, cx, cy],
+      [1, cx, cy, 1],
+      [2, cx, cy, 1]
+    ])
+  }
 
   return {
     name: 'macos',
@@ -236,14 +252,14 @@ export const makeMacPlatform = (opts: { ownerPid: number; track?: (p: ChildProce
         // -C draws the pointer in. A region (-R, in points) is captured at the display's pixel density.
         const where = r ? [`-R${Math.round(r.x)},${Math.round(r.y)},${Math.max(1, Math.round(r.width))},${Math.max(1, Math.round(r.height))}`] : ['-m']
         await run('screencapture', ['-x', '-C', ...where, '-t', 'jpg', file])
-        const size = await run('sips', ['-g', 'pixelWidth', '-g', 'pixelHeight', file])
-        const px = Number(/pixelWidth:\s*(\d+)/.exec(size)?.[1] ?? maxWidth)
-        const py = Number(/pixelHeight:\s*(\d+)/.exec(size)?.[1] ?? 0)
+        const [w, h] = await sipsSize(file)
+        const px = Number(w ?? maxWidth)
+        const py = Number(h ?? 0)
         const k = Math.min(1, maxWidth / px, o.maxHeight && py ? o.maxHeight / py : 1)
         if (k < 1) await run('sips', ['--resampleWidth', String(Math.max(1, Math.round(px * k))), file])
-        const dims = await run('sips', ['-g', 'pixelWidth', '-g', 'pixelHeight', file])
-        const imageWidth = Number(/pixelWidth:\s*(\d+)/.exec(dims)?.[1])
-        const imageHeight = Number(/pixelHeight:\s*(\d+)/.exec(dims)?.[1])
+        const [iw, ih] = await sipsSize(file)
+        const imageWidth = Number(iw)
+        const imageHeight = Number(ih)
         const screen = r
           ? { width: r.width, height: r.height }
           : await jxa<{ width: number; height: number }>(`
@@ -349,25 +365,12 @@ export const makeMacPlatform = (opts: { ownerPid: number; track?: (p: ChildProce
       return { window: r.window ?? (await target()), elements, ...(r.truncated ? { truncated: true } : {}) }
     },
     invoke: async (id) => {
-      const el = element(id)
-      const cx = el.x + el.width / 2
-      const cy = el.y + el.height / 2
-      await mouse([
-        [5, cx, cy],
-        [1, cx, cy, 1],
-        [2, cx, cy, 1]
-      ])
+      await clickElement(element(id))
       return 'clicked'
     },
     setValue: async (id, text) => {
       const el = element(id)
-      const cx = el.x + el.width / 2
-      const cy = el.y + el.height / 2
-      await mouse([
-        [5, cx, cy],
-        [1, cx, cy, 1],
-        [2, cx, cy, 1]
-      ])
+      await clickElement(el)
       // A field's text is replaced, as UI Automation's ValuePattern does on Windows.
       const field = MAC_FIELDS.has(el.type)
       if (field) await jxa(`Application('System Events').keystroke('a', { using: ['command down'] }); return null`)
@@ -389,16 +392,7 @@ export const makeMacPlatform = (opts: { ownerPid: number; track?: (p: ChildProce
       const hits = await Promise.all(
         paths.map(async (path): Promise<FileHit | null> => {
           const s = await stat(path).catch(() => null)
-          if (!s) return null
-          const folder = s.isDirectory()
-          return {
-            path,
-            name: basename(path),
-            kind: folder ? 'folder' : 'file',
-            ext: folder ? '' : extname(path).slice(1).toLowerCase(),
-            modified: s.mtime.toISOString(),
-            size: folder ? null : s.size
-          }
+          return s && fileHit(path, s.isDirectory(), s.mtime.toISOString(), s.size)
         })
       )
       return hits.filter((h): h is FileHit => h !== null).sort((a, b) => (b.modified ?? '').localeCompare(a.modified ?? ''))

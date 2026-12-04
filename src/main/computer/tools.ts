@@ -3,7 +3,7 @@ import { Cause, Effect } from 'effect'
 import { z } from 'zod'
 import type { ComputerDoing } from '@shared/computer'
 import type { Step } from '@shared/steps'
-import { ControlError, type Control } from './control'
+import { ControlError, type Control, centre, whenAborted } from './control'
 import type { Interaction, Owner } from './interaction'
 import type { FocusedControl, ScreenRect, Screenshot, UiElement, WindowInfo } from './platform/types'
 
@@ -126,16 +126,6 @@ export const zoomText = (z: { shot: Screenshot; area: ScreenRect; scale: number 
   )
 }
 
-/** Completes when the reply ends. */
-const whenAborted = (signal: AbortSignal): Effect.Effect<void> =>
-  signal.aborted
-    ? Effect.void
-    : Effect.callback<void>((resume) => {
-        const on = () => resume(Effect.void)
-        signal.addEventListener('abort', on, { once: true })
-        return Effect.sync(() => signal.removeEventListener('abort', on))
-      })
-
 /** What the model is told the first time a tool returns after the user switched the mode mid-reply. */
 export const MODE_SWITCHED: Record<Mode, string> = {
   do: 'The user switched to do mode: from now on, do the rest yourself instead of showing them.',
@@ -243,23 +233,15 @@ const allToolDefs = (d: ToolDeps) => {
     )
   }
 
-  const toScreenRect = (r: { x: number; y: number; width?: number | undefined; height?: number | undefined }) => {
-    const w = r.width ?? 36
-    const h = r.height ?? 36
-    return d.control.rectToScreen({ x: r.width ? r.x : r.x - w / 2, y: r.height ? r.y : r.y - h / 2, width: w, height: h })
-  }
-
   /** A pixel target: snap to the real control under the point, else a box centred on it. */
-  const pointTarget = (x: number, y: number, width?: number, height?: number) =>
+  const pointTarget = (x: number, y: number, width = 36, height = 36) =>
     d.control
       .elementAtImagePoint(x, y)
       .pipe(
         Effect.flatMap(({ rect }) =>
           rect
             ? Effect.succeed({ rect, snapped: true })
-            : toScreenRect({ x: x - (width ?? 36) / 2, y: y - (height ?? 36) / 2, width: width ?? 36, height: height ?? 36 }).pipe(
-                Effect.map((rect) => ({ rect, snapped: false }))
-              )
+            : d.control.rectToScreen({ x: x - width / 2, y: y - height / 2, width, height }).pipe(Effect.map((rect) => ({ rect, snapped: false })))
         )
       )
 
@@ -285,8 +267,11 @@ const allToolDefs = (d: ToolDeps) => {
 
   const describe = (id: number) => {
     const n = d.control.elementName(id)
-    return n ? `“${n.length > 40 ? `${n.slice(0, 40)}…` : n}”` : `element ${id}`
+    return n ? `“${clip(n, 40)}”` : `element ${id}`
   }
+  /** A click's or hover's target, for its step line. */
+  const targetText = (a: { element?: number | undefined; x?: number | undefined; y?: number | undefined }) =>
+    a.element != null ? describe(a.element) : `${Math.round(a.x ?? 0)}, ${Math.round(a.y ?? 0)}`
 
   /** The pointer of a full screenshot, in its pixels (call after it became the frame). */
   const pointerIn = (s: Screenshot) => (s.cursor ? d.control.rectToImage({ ...s.cursor, width: 0, height: 0 }) : null)
@@ -476,7 +461,7 @@ const allToolDefs = (d: ToolDeps) => {
         return run(
           'click',
           mods.length ? `${mods.map((m) => m[0]!.toUpperCase() + m.slice(1)).join('+')}+${kind.toLowerCase()}` : kind,
-          a.element != null ? describe(a.element) : `${Math.round(a.x ?? 0)}, ${Math.round(a.y ?? 0)}`,
+          targetText(a),
           Effect.gen(function* () {
             const button = a.button ?? 'left'
             const count = a.triple ? 3 : a.double ? 2 : 1
@@ -486,8 +471,8 @@ const allToolDefs = (d: ToolDeps) => {
                 const how = yield* d.control.invoke(a.element)
                 did = `Done (${how}).`
               } else {
-                const r = yield* d.control.elementRect(a.element)
-                yield* d.control.click(Math.round(r.x + r.width / 2), Math.round(r.y + r.height / 2), button, count, mods)
+                const c = centre(yield* d.control.elementRect(a.element))
+                yield* d.control.click(c.x, c.y, button, count, mods)
               }
             } else {
               if (a.x == null || a.y == null) return text('Give an element id or x and y.', true)
@@ -510,13 +495,11 @@ const allToolDefs = (d: ToolDeps) => {
         run(
           'move_mouse',
           'Hover',
-          a.element != null ? describe(a.element) : `${Math.round(a.x ?? 0)}, ${Math.round(a.y ?? 0)}`,
+          targetText(a),
           Effect.gen(function* () {
             let p: { x: number; y: number }
-            if (a.element != null) {
-              const r = yield* d.control.elementRect(a.element)
-              p = { x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2) }
-            } else {
+            if (a.element != null) p = centre(yield* d.control.elementRect(a.element))
+            else {
               if (a.x == null || a.y == null) return text('Give an element id or x and y.', true)
               p = yield* d.control.toScreen(a.x, a.y)
             }
@@ -536,15 +519,15 @@ const allToolDefs = (d: ToolDeps) => {
         run(
           'type_text',
           'Type',
-          (a.text.length > 48 ? `${a.text.slice(0, 48)}…` : a.text) + (a.element != null ? ` → ${describe(a.element)}` : ''),
+          clip(a.text, 48) + (a.element != null ? ` → ${describe(a.element)}` : ''),
           Effect.gen(function* () {
             let how = 'typed'
             if (a.element != null) {
               how = yield* d.control.setValue(a.element, a.text)
               // A value set through UI Automation doesn't move focus: put it in the field before Enter.
               if (a.submit && how === 'set') {
-                const r = yield* d.control.elementRect(a.element)
-                yield* d.control.click(Math.round(r.x + r.width / 2), Math.round(r.y + r.height / 2), 'left', 1)
+                const c = centre(yield* d.control.elementRect(a.element))
+                yield* d.control.click(c.x, c.y, 'left', 1)
               }
             } else yield* d.control.type(a.text)
             if (a.submit) yield* d.control.keys('enter')
