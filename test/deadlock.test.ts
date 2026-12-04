@@ -249,3 +249,51 @@ describe('held turns', () => {
     expect(t.replies().length).toBe(2)
   })
 })
+
+describe('SQLite across processes', () => {
+  test('a write waits for another process to let go of chat.db instead of failing at once', async () => {
+    const { makeDb } = await import('../src/main/services/Db')
+    const dir = mkdtempSync(join(tmpdir(), 'tomo-busy-'))
+    dirs.push(dir)
+    const file = join(dir, 'chat.db')
+    const db = makeDb(file)
+    // Another process takes the write lock and holds it for 400 ms (a second copy of the app, say).
+    const holder = Bun.spawn(
+      [
+        process.execPath,
+        '-e',
+        `const { DatabaseSync } = require('node:sqlite'); const d = new DatabaseSync(${JSON.stringify(file)}); d.exec('begin immediate'); d.exec("insert into sessions (id, title, root_id, created_at, updated_at) values ('x', 'x', 'r', 0, 0)"); console.log('held'); setTimeout(() => { d.exec('rollback'); d.close() }, 400)`
+      ],
+      { stdout: 'pipe' }
+    )
+    const reader = holder.stdout.getReader()
+    let out = ''
+    while (!out.includes('held')) {
+      const { value, done } = await reader.read()
+      if (done) break
+      out += new TextDecoder().decode(value)
+    }
+    const t0 = Date.now()
+    // Before the fix this threw "database is locked" at once.
+    const s = db.createSession({ title: 'Mine', model: null, systemPrompt: null, forkedFromSessionId: null })
+    expect(s.title).toBe('Mine')
+    expect(Date.now() - t0).toBeGreaterThan(100)
+    await holder.exited
+    db.close()
+  })
+
+  test('a transaction that fails leaves none open, so later writes still commit', async () => {
+    const { makeDb } = await import('../src/main/services/Db')
+    const dir = mkdtempSync(join(tmpdir(), 'tomo-tx-'))
+    dirs.push(dir)
+    const file = join(dir, 'chat.db')
+    const db = makeDb(file)
+    expect(() => db.createSession({ title: null as never, model: null, systemPrompt: null, forkedFromSessionId: null })).toThrow()
+    db.createSession({ title: 'After', model: null, systemPrompt: null, forkedFromSessionId: null })
+    db.close()
+    // Read from a fresh connection: it was committed, not left in an open transaction.
+    const again = makeDb(file)
+    expect(again.listSessions().some((x) => x.title === 'After')).toBe(true)
+    again.close()
+  })
+})
