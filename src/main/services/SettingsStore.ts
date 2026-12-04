@@ -18,7 +18,8 @@ export const DEFAULT_SETTINGS: Settings = {
   alwaysOnTop: false
 }
 
-const EFFORTS: readonly Effort[] = ['low', 'medium', 'high', 'xhigh', 'max']
+/** Every effort, lowest first. */
+export const EFFORTS: readonly Effort[] = ['low', 'medium', 'high', 'xhigh', 'max']
 
 /**
  * Merges whatever is in config.json over the defaults. Values of the wrong type fall back to the
@@ -60,7 +61,8 @@ const KEY_NAMES: readonly KeyName[] = ['openai', 'elevenlabs']
 const ENV_KEYS: Record<KeyName, string> = { openai: 'OPENAI_API_KEY', elevenlabs: 'ELEVENLABS_API_KEY' }
 const LABELS: Record<KeyName, string> = { openai: 'OpenAI', elevenlabs: 'ElevenLabs' }
 
-const writeAtomic = (file: string, data: string) => {
+/** Writes a file whole or not at all: a crash mid-write leaves the old one. */
+export const writeAtomic = (file: string, data: string) => {
   writeFileSync(`${file}.tmp`, data, 'utf8')
   renameSync(`${file}.tmp`, file)
 }
@@ -83,10 +85,7 @@ export class SettingsStore extends Context.Service<
         const paths = yield* AppPaths
 
         const attempt = <A>(what: string, f: () => A) =>
-          Effect.try({
-            try: f,
-            catch: (cause) => new ConfigError({ message: `${what}: ${errorMessage(cause)}`, cause })
-          })
+          Effect.try({ try: f, catch: (cause) => new ConfigError({ message: `${what}: ${errorMessage(cause)}`, cause }) })
 
         // config.json is meant to be hand-editable, so it is re-read on every access.
         const readConfig = attempt('Could not read config.json', () => {
@@ -108,8 +107,7 @@ export class SettingsStore extends Context.Service<
           return out
         })
 
-        const resolveKey = (secrets: Partial<Record<KeyName, string>>, name: KeyName) =>
-          secrets[name] || process.env[ENV_KEYS[name]] || ''
+        const resolveKey = (secrets: Partial<Record<KeyName, string>>, name: KeyName) => secrets[name] || process.env[ENV_KEYS[name]] || ''
 
         const view = Effect.gen(function* () {
           const settings = yield* readConfig
@@ -147,9 +145,7 @@ export class SettingsStore extends Context.Service<
         const apiKey = Effect.fn('SettingsStore.apiKey')(function* (name: KeyName) {
           const key = resolveKey(yield* readSecrets, name)
           if (!key) {
-            return yield* new MissingApiKey({
-              message: `Add your ${LABELS[name]} API key in Settings (or set ${ENV_KEYS[name]}).`
-            })
+            return yield* new MissingApiKey({ message: `Add your ${LABELS[name]} API key in Settings (or set ${ENV_KEYS[name]}).` })
           }
           return key
         })

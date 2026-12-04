@@ -69,8 +69,7 @@ export class ElevenLabs extends Context.Service<
                 }),
               { timeoutMs, signal }
             ),
-          catch: (cause) =>
-            new ProviderError({ provider: 'ElevenLabs', message: `Could not reach ElevenLabs: ${errorMessage(cause)}` })
+          catch: (cause) => new ProviderError({ provider: 'ElevenLabs', message: `Could not reach ElevenLabs: ${errorMessage(cause)}` })
         })
         const body = res.text
         let json: any = null
@@ -81,8 +80,7 @@ export class ElevenLabs extends Context.Service<
         }
         if (!res.ok) {
           const detail = json?.detail
-          const message =
-            (typeof detail === 'string' ? detail : (detail?.message ?? detail?.[0]?.msg)) ?? body.slice(0, 300)
+          const message = (typeof detail === 'string' ? detail : (detail?.message ?? detail?.[0]?.msg)) ?? body.slice(0, 300)
           return yield* new ProviderError({
             provider: 'ElevenLabs',
             status: res.status,

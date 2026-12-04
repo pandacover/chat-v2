@@ -23,6 +23,7 @@ import { MEMORY_RECORDS_MIGRATION, makeMemoryStore } from './memoryStore'
 import { usageRows } from '../usage/rows'
 import { RECONCILER_MIGRATION, makeReconcilerDb } from './reconcilerDb'
 import { SCHEDULES_MIGRATION, makeSchedulesDb } from './schedulesDb'
+import { groupBy, parseJson } from './sql'
 
 export { MEMORY_LIMIT, type MemoryChange } from './memoryStore'
 
@@ -326,29 +327,12 @@ const toAttachment = (r: AttachmentRow): StoredAttachment => ({
   kind: r.kind as AttachmentKind,
   path: r.path,
   createdAt: r.created_at,
-  analysis: parseJson<AudioAnalysis>(r.analysis),
-  video: parseJson<VideoInfo>(r.video)
+  analysis: parseJson<AudioAnalysis | null>(r.analysis, null),
+  video: parseJson<VideoInfo | null>(r.video, null)
 })
 
 const publicAttachment = ({ path: _path, ...a }: StoredAttachment): Attachment => a
 
-const parseJson = <T>(raw: string | null): T | null => {
-  if (!raw) return null
-  try {
-    return JSON.parse(raw) as T
-  } catch {
-    return null
-  }
-}
-
-const parseUsageJson = (raw: string | null): Usage | null => {
-  if (!raw) return null
-  try {
-    return JSON.parse(raw) as Usage
-  } catch {
-    return null
-  }
-}
 
 export type { NewMessage }
 
@@ -437,35 +421,22 @@ export const makeDb = (file: string) => {
   }
 
   const attachmentsFor = (messageIds: readonly string[]): Map<string, StoredAttachment[]> => {
-    const map = new Map<string, StoredAttachment[]>()
-    if (messageIds.length === 0) return map
+    if (messageIds.length === 0) return new Map()
     const rows = all<AttachmentRow>(
       `select * from attachments where message_id in (${messageIds.map(() => '?').join(',')}) order by created_at`,
       ...messageIds
     )
-    for (const row of rows) {
-      const a = toAttachment(row)
-      const list = map.get(row.message_id!) ?? []
-      list.push(a)
-      map.set(row.message_id!, list)
-    }
-    return map
+    return groupBy(rows, (r) => r.message_id!, toAttachment)
   }
 
   /** Lines streamed into message_lines and not yet folded into content, by message. */
   const pendingLines = (ids: string[]): Map<string, string[]> => {
-    const map = new Map<string, string[]>()
-    if (ids.length === 0) return map
+    if (ids.length === 0) return new Map()
     const rows = all<{ message_id: string; text: string }>(
       'select message_id, text from message_lines where message_id in (select value from json_each(?)) order by message_id, idx',
       JSON.stringify(ids)
     )
-    for (const row of rows) {
-      const list = map.get(row.message_id) ?? []
-      list.push(row.text)
-      map.set(row.message_id, list)
-    }
-    return map
+    return groupBy(rows, (r) => r.message_id, (r) => r.text)
   }
 
   /** A reply's text: what is folded into the row, then the lines streamed since. */
@@ -501,7 +472,7 @@ export const makeDb = (file: string) => {
       error: r.error,
       createdAt: r.created_at,
       attachments: (atts.get(r.id) ?? []).map(publicAttachment),
-      usage: parseUsageJson(r.usage),
+      usage: parseJson<Usage | null>(r.usage, null),
       authorBotId: r.author_bot_id,
       post: postOf(r)
     }))
@@ -632,16 +603,15 @@ export const makeDb = (file: string) => {
     )
     const messages = toMessages(ids.flatMap((id) => rows.get(id) ?? []))
     const parents = [...new Set(messages.flatMap((m) => (m.parentId ? [m.parentId] : [])))]
-    const children = new Map<string, string[]>()
-    for (const c of all<{ id: string; parent_id: string }>(
-      'select id, parent_id from messages where parent_id in (select value from json_each(?)) and session_id = ? order by seq',
-      JSON.stringify(parents),
-      session.id
-    )) {
-      const list = children.get(c.parent_id)
-      if (list) list.push(c.id)
-      else children.set(c.parent_id, [c.id])
-    }
+    const children = groupBy(
+      all<{ id: string; parent_id: string }>(
+        'select id, parent_id from messages where parent_id in (select value from json_each(?)) and session_id = ? order by seq',
+        JSON.stringify(parents),
+        session.id
+      ),
+      (c) => c.parent_id,
+      (c) => c.id
+    )
     return messages.map((message) => {
       const siblingIds = message.parentId ? (children.get(message.parentId) ?? [message.id]) : [message.id]
       return { message, siblingIds, siblingIndex: siblingIds.indexOf(message.id) }
@@ -679,6 +649,22 @@ export const makeDb = (file: string) => {
       }
     })
 
+  /** Another row for attachment `id`, bound to `messageId`: branches and forks keep their files apart. */
+  const copyAttachment = (id: string, messageId: string) =>
+    run(
+      `insert into attachments (id, message_id, name, mime, size, kind, path, created_at, analysis, video)
+       select ?, ?, name, mime, size, kind, path, created_at, analysis, video from attachments where id = ?`,
+      randomUUID(),
+      messageId,
+      id
+    )
+
+  /** Of `paths` and agent `sessions`, those nothing in chat.db refers to any more. */
+  const unreferenced = (paths: string[], sessions: string[] = []) => ({
+    files: paths.filter((p) => !one('select 1 from attachments where path = ?', p)),
+    agentSessions: sessions.filter((s) => !one('select 1 from messages where agent_session = ?', s))
+  })
+
   const forkSession = (sessionId: string, messageId: string): Session =>
     transaction(() => {
       const source = getSession(sessionId)!
@@ -712,22 +698,7 @@ export const makeDb = (file: string) => {
           m.id,
           copy.id
         )
-        for (const a of stored.get(m.id) ?? []) {
-          run(
-            `insert into attachments (id, message_id, name, mime, size, kind, path, created_at, analysis, video)
-             values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-            randomUUID(),
-            copy.id,
-            a.name,
-            a.mime,
-            a.size,
-            a.kind,
-            a.path,
-            a.createdAt,
-            a.analysis ? JSON.stringify(a.analysis) : null,
-            a.video ? JSON.stringify(a.video) : null
-          )
-        }
+        for (const a of stored.get(m.id) ?? []) copyAttachment(a.id, copy.id)
         parentId = copy.id
       }
       return getSession(fork.id)!
@@ -747,13 +718,10 @@ export const makeDb = (file: string) => {
         id
       ).map((r) => r.s)
       run('delete from sessions where id = ?', id)
-      return {
-        files: paths.filter((p) => !one('select 1 from attachments where path = ?', p)),
-        agentSessions: agentSessions.filter((s) => !one('select 1 from messages where agent_session = ?', s))
-      }
+      return unreferenced(paths, agentSessions)
     })
 
-  const jobs = makeJobsDb({ all, one, run, transaction, getSession, createSession, forkSession, deleteSession, activePath, activeLeaf, activeIds, pathNodes, insertMessage, getMessage })
+  const jobs = makeJobsDb({ all, one, run, transaction, unreferenced, getSession, createSession, forkSession, deleteSession, activePath, activeLeaf, activeIds, pathNodes, insertMessage, getMessage })
 
   return {
     ...jobs,
@@ -834,9 +802,7 @@ export const makeDb = (file: string) => {
     jobThreads: (jobId: string): Session[] =>
       all<SessionRow>(`select * from sessions where job_id = ? order by kind != 'shared', created_at, rowid`, jobId).map(toSession),
     streamingIds: (sessionId: string): string[] =>
-      all<{ id: string }>(`select id from messages where session_id = ? and status = 'streaming'`, sessionId).map(
-        (r) => r.id
-      ),
+      all<{ id: string }>(`select id from messages where session_id = ? and status = 'streaming'`, sessionId).map((r) => r.id),
     getMessage,
     /**
      * A reply's lines from `fromIndex` on, and its status. A window catching up on a streaming
@@ -882,13 +848,7 @@ export const makeDb = (file: string) => {
     setStatus: (messageId: string, status: MessageStatus, error: string | null = null, tailPartial = false) =>
       transaction(() => {
         if (status !== 'streaming') foldLines(messageId)
-        run(
-          'update messages set status = ?, error = ?, tail_partial = ? where id = ?',
-          status,
-          error,
-          tailPartial ? 1 : 0,
-          messageId
-        )
+        run('update messages set status = ?, error = ?, tail_partial = ? where id = ?', status, error, tailPartial ? 1 : 0, messageId)
         // A reply that ended is news in its thread until the user sees it.
         if (ENDED.has(status))
           run(`update sessions set ${NEWS_AT} where id = (select session_id from messages where id = ? and role = 'assistant')`, Date.now(), messageId)
@@ -941,12 +901,7 @@ export const makeDb = (file: string) => {
         if (!row || row.tail_partial !== 1 || row.line_count === 0) return null
         const lines = row.content.split('\n')
         const tail = lines.pop() ?? ''
-        run(
-          'update messages set content = ?, line_count = ?, tail_partial = 0 where id = ?',
-          lines.join('\n'),
-          row.line_count - 1,
-          messageId
-        )
+        run('update messages set content = ?, line_count = ?, tail_partial = 0 where id = ?', lines.join('\n'), row.line_count - 1, messageId)
         return tail
       }),
     /** Crash recovery: anything still `streaming` at startup was cut off. */
@@ -986,20 +941,7 @@ export const makeDb = (file: string) => {
           if (a.message_id === null) {
             run('update attachments set message_id = ? where id = ?', messageId, id)
           } else if (a.message_id !== messageId) {
-            run(
-              `insert into attachments (id, message_id, name, mime, size, kind, path, created_at, analysis, video)
-               values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-              randomUUID(),
-              messageId,
-              a.name,
-              a.mime,
-              a.size,
-              a.kind,
-              a.path,
-              a.created_at,
-              a.analysis,
-              a.video
-            )
+            copyAttachment(id, messageId)
           }
         }
       }),
@@ -1033,12 +975,9 @@ export const makeDb = (file: string) => {
     /** Pending uploads older than the cutoff were abandoned; returns their unreferenced files. */
     pruneOrphanAttachments: (olderThan: number): string[] =>
       transaction(() => {
-        const rows = all<AttachmentRow>(
-          'select * from attachments where message_id is null and created_at < ?',
-          olderThan
-        )
+        const rows = all<AttachmentRow>('select * from attachments where message_id is null and created_at < ?', olderThan)
         run('delete from attachments where message_id is null and created_at < ?', olderThan)
-        return rows.map((r) => r.path).filter((p) => !one('select 1 from attachments where path = ?', p))
+        return unreferenced(rows.map((r) => r.path)).files
       }),
     ...memory,
     ...stuckStore(run, all, memory.writeCheckpointNote),
@@ -1066,26 +1005,16 @@ export class Db extends Context.Service<
     Layer.effect(
       Db,
       Effect.acquireRelease(
-        Effect.try({
-          try: () => makeDb(file),
-          catch: (cause) => new DbError({ message: `Could not open database: ${errorMessage(cause)}`, cause })
-        }),
+        Effect.try({ try: () => makeDb(file), catch: (cause) => new DbError({ message: `Could not open database: ${errorMessage(cause)}`, cause }) }),
         (db) => Effect.sync(() => db.close())
       ).pipe(
         Effect.map((api) => {
           const use = <A>(f: (db: DbApi) => A) =>
-            Effect.try({
-              try: () => f(api),
-              catch: (cause) => new DbError({ message: errorMessage(cause), cause })
-            })
+            Effect.try({ try: () => f(api), catch: (cause) => new DbError({ message: errorMessage(cause), cause }) })
           return Db.of({
             use,
             require: (what, f) =>
-              use(f).pipe(
-                Effect.flatMap((a) =>
-                  a === undefined ? Effect.fail(new NotFound({ message: `${what} not found` })) : Effect.succeed(a)
-                )
-              )
+              use(f).pipe(Effect.flatMap((a) => a === undefined ? Effect.fail(new NotFound({ message: `${what} not found` })) : Effect.succeed(a)))
           })
         })
       )

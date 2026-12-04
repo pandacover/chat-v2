@@ -4,7 +4,7 @@
 // A schedule goes with its bot and its job (on delete cascade); finishing a job cancels its
 // schedules (Jobs.setStatus). Nothing here runs anything: the scheduler reads what is due.
 import { randomUUID } from 'node:crypto'
-import type { SQLInputValue } from 'node:sqlite'
+import type { Sql } from './sql'
 import type { Schedule, ScheduleRule, ScheduleStatus } from '@shared/schedules'
 
 export const SCHEDULES_MIGRATION = `create table schedules (
@@ -112,13 +112,7 @@ export interface NewSchedule {
   firstRun: number
 }
 
-export const makeSchedulesDb = (deps: {
-  all: <T>(sql: string, ...params: SQLInputValue[]) => T[]
-  one: <T>(sql: string, ...params: SQLInputValue[]) => T | undefined
-  run: (sql: string, ...params: SQLInputValue[]) => { changes: number | bigint }
-  transaction: <A>(f: () => A) => A
-}) => {
-  const { all, one, run, transaction } = deps
+export const makeSchedulesDb = ({ all, one, run, transaction }: Sql) => {
   const getSchedule = (id: string): Schedule | undefined => {
     const row = one<ScheduleRow>('select * from schedules where id = ?', id)
     return row ? toSchedule(row) : undefined

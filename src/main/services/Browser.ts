@@ -5,9 +5,7 @@ import type { BrowserEvent, BrowserOwner, ElementInfo } from '@shared/types'
 import { errorMessage } from '../errors'
 import { within } from '../bounded'
 
-export class BrowserError extends Schema.TaggedError<BrowserError>()('BrowserError', {
-  message: Schema.String
-}) {}
+export class BrowserError extends Schema.TaggedError<BrowserError>()('BrowserError', { message: Schema.String }) {}
 
 export interface PageSnapshot {
   url: string
@@ -236,8 +234,7 @@ export const normalizeUrl = (input: string): string => {
 }
 
 /** The search page the agent reads results from: DuckDuckGo without scripts, which loads fast and has no consent wall. */
-const searchUrl = (query: string) =>
-  `${process.env.CHAT_V2_SEARCH_URL ?? 'https://html.duckduckgo.com/html/?q='}${encodeURIComponent(query)}`
+const searchUrl = (query: string) => `${process.env.CHAT_V2_SEARCH_URL ?? 'https://html.duckduckgo.com/html/?q='}${encodeURIComponent(query)}`
 const fallbackSearchUrl = (query: string) => `https://www.bing.com/search?q=${encodeURIComponent(query)}`
 
 type Emit = (event: BrowserEvent) => void
@@ -327,8 +324,7 @@ export class Browser extends Context.Service<Browser, BrowserApi>()('chat-v2/Bro
 
       // On the main frame, not the WebContents: WebContents.executeJavaScript holds every script until
       // the page has fully loaded, which an ad frame that never finishes can put off for good.
-      const run = <A>(wc: WebContents, js: string, ms = scriptMs) =>
-        within(wc.mainFrame.executeJavaScript(js, true) as Promise<A>, ms, 'The page')
+      const run = <A>(wc: WebContents, js: string, ms = scriptMs) => within(wc.mainFrame.executeJavaScript(js, true) as Promise<A>, ms, 'The page')
       const exec = <A>(wc: WebContents, js: string, ms = scriptMs) => attempt('Page script', () => run<A>(wc, js, ms))
 
       /** Waits up to 4 s for a page that renders with script to stop adding text. */
@@ -354,8 +350,7 @@ export class Browser extends Context.Service<Browser, BrowserApi>()('chat-v2/Bro
           await sleep(ms)
           if (!wc.isLoading()) return
           const started = Date.now()
-          const parsing = async () =>
-            wc.isWaitingForResponse() || (await run<string>(wc, 'document.readyState').catch(() => 'loading')) === 'loading'
+          const parsing = async () => wc.isWaitingForResponse() || (await run<string>(wc, 'document.readyState').catch(() => 'loading')) === 'loading'
           while (Date.now() - started < 12000 && (await parsing())) await sleep(150)
           if (wc.isLoading()) await textSettled(wc)
         })

@@ -9,9 +9,9 @@
 //
 // memory_search is an FTS5 index over each record's title, aliases and current version, kept in
 // step by triggers, which `recall` searches. Hidden records (no current version) aren't in it.
-import type { SQLInputValue, StatementSync } from 'node:sqlite'
 import type { JobNoteKind, MemoryRecord, MemoryRecordType, MemoryRevision, MemoryScope, MemoryVersion, MemoryWriter } from '@shared/types'
 import type { ReconcilePlan } from '../reconciler'
+import { type Sql, groupBy, parseJson } from './sql'
 
 /** At most this many profile records are live; past it, new ones are dropped until some go. */
 export const MEMORY_LIMIT = 150
@@ -130,11 +130,7 @@ export interface RecallScope {
 export const SINGLE_NOTES: readonly JobNoteKind[] = ['state', 'left', 'files']
 export const NOTE_KINDS: readonly JobNoteKind[] = ['decision', 'state', 'left', 'files', 'progress']
 
-export interface SqlHelpers {
-  all: <T>(sql: string, ...params: SQLInputValue[]) => T[]
-  one: <T>(sql: string, ...params: SQLInputValue[]) => T | undefined
-  run: (sql: string, ...params: SQLInputValue[]) => ReturnType<StatementSync['run']>
-  transaction: <A>(f: () => A) => A
+interface SqlHelpers extends Sql {
   exec: (sql: string) => void
 }
 
@@ -180,12 +176,8 @@ const COLUMNS = `r.id, r.type, r.title, r.aliases, r.scope, r.scope_id, r.create
   (select count(*) from memory_versions w where w.record_id = r.id) as versions`
 
 const parseAliases = (raw: string): string[] => {
-  try {
-    const list = JSON.parse(raw) as unknown
-    return Array.isArray(list) ? list.filter((a): a is string => typeof a === 'string') : []
-  } catch {
-    return []
-  }
+  const list = parseJson<unknown>(raw, [])
+  return Array.isArray(list) ? list.filter((a): a is string => typeof a === 'string') : []
 }
 
 /** One record to write: a new version of `id`, or a new record without one. */
@@ -203,19 +195,18 @@ interface Put {
 
 export const makeMemoryStore = ({ all, one, run, transaction, exec }: SqlHelpers) => {
   const toRecords = (rows: CurrentRow[]): MemoryRecord[] => {
-    const links = new Map<number, Array<{ id: number; title: string }>>()
-    if (rows.length > 0) {
-      for (const l of all<{ from_record: number; to_record: number; title: string; body: string | null }>(
-        `select l.from_record, l.to_record, r.title, c.body from memory_links l
-           join memory_records r on r.id = l.to_record left join memory_current c on c.id = l.to_record
-          where l.from_record in (select value from json_each(?))`,
-        JSON.stringify(rows.map((r) => r.id))
-      )) {
-        const list = links.get(l.from_record) ?? []
-        list.push({ id: l.to_record, title: l.title || (l.body ?? '') })
-        links.set(l.from_record, list)
-      }
-    }
+    const links = groupBy(
+      rows.length === 0
+        ? []
+        : all<{ from_record: number; to_record: number; title: string; body: string | null }>(
+            `select l.from_record, l.to_record, r.title, c.body from memory_links l
+               join memory_records r on r.id = l.to_record left join memory_current c on c.id = l.to_record
+              where l.from_record in (select value from json_each(?))`,
+            JSON.stringify(rows.map((r) => r.id))
+          ),
+      (l) => l.from_record,
+      (l) => ({ id: l.to_record, title: l.title || (l.body ?? '') })
+    )
     return rows.map((r) => ({
       id: r.id,
       type: r.type,

@@ -6,14 +6,14 @@
 // the thread, and its report comes back into the chat as a turn. New topic puts a divider in the
 // chat, after which Tomo starts a fresh agent session. After each reply in a job's thread
 // the job's one-line summary is brought up to date by the small model.
-import { Cause, Context, Effect, FiberMap, Layer } from 'effect'
-import type { JobStatus, SessionView, Settings } from '@shared/types'
-import { type ConfigError, type DbError, InvalidInput, type MissingApiKey, type NotFound, ProviderError, errorMessage } from '../errors'
-import { Agent, type Auth } from '../agent/driver'
+import { Context, Effect, FiberMap, Layer } from 'effect'
+import type { JobStatus, SessionView } from '@shared/types'
+import { type DbError, InvalidInput, type NotFound, quiet } from '../errors'
+import { Agent } from '../agent/driver'
 import { ComputerUse } from '../computer'
 import { SUMMARY_INSTRUCTIONS, cleanSummary, summaryPrompt } from '../jobs'
 import { Attachments } from './Attachments'
-import { Broadcaster, Chat } from './Chat'
+import { Broadcaster, Chat, askWith } from './Chat'
 import { Db } from './Db'
 import { SettingsStore } from './SettingsStore'
 
@@ -51,19 +51,7 @@ export class Jobs extends Context.Service<
 
       const changed = () => broadcaster.send({ type: 'jobs' })
 
-      const authFor = (settings: Settings): Effect.Effect<Auth, MissingApiKey | ConfigError> =>
-        settings.auth === 'apiKey'
-          ? settingsStore.apiKey('openai').pipe(Effect.map((key): Auth => ({ kind: 'apiKey', key })))
-          : Effect.succeed({ kind: 'login' })
-
-      const ask = (model: string, system: string, prompt: string, timeout: `${number} seconds`) =>
-        Effect.gen(function* () {
-          const auth = yield* authFor(yield* settingsStore.get)
-          return yield* Effect.tryPromise({
-            try: (signal) => agent.ask({ model, system, prompt, auth }, signal),
-            catch: (e) => new ProviderError({ provider: 'OpenAI', message: errorMessage(e) })
-          }).pipe(Effect.timeout(timeout))
-        })
+      const ask = askWith(settingsStore, agent)
 
       const primary = db.use((d): SessionView => {
         const session = d.primarySession()
@@ -142,11 +130,7 @@ export class Jobs extends Context.Service<
           if (!summary) return
           yield* db.use((d) => d.setJobSummary(info.job.id, summary))
           changed()
-        }).pipe(
-          Effect.catchCause((cause) =>
-            Cause.hasInterruptsOnly(cause) ? Effect.void : Effect.logWarning(`Job summary failed: ${errorMessage(Cause.squash(cause))}`)
-          )
-        )
+        }).pipe(quiet('Job summary failed', undefined))
       /**
        * Files a finished job in memory's archive, where `recall` finds it later: its one-line
        * summary, or one the small model writes from the last exchange when it has none yet. Nothing
@@ -175,11 +159,7 @@ export class Jobs extends Context.Service<
           }
           yield* db.use((d) => d.archiveJob(jobId, summary ?? info.job.title, { title: info.job.title, sessionId: info.thread.id }))
           changed()
-        }).pipe(
-          Effect.catchCause((cause) =>
-            Cause.hasInterruptsOnly(cause) ? Effect.void : Effect.logWarning(`Archiving a job failed: ${errorMessage(Cause.squash(cause))}`)
-          )
-        )
+        }).pipe(quiet('Archiving a job failed', undefined))
 
       const setStatus = (jobId: string, status: JobStatus) =>
         Effect.gen(function* () {
@@ -199,13 +179,7 @@ export class Jobs extends Context.Service<
       })
       yield* Effect.addFinalizer(() => Effect.sync(unsubscribe))
 
-      return Jobs.of({
-        primary,
-        send,
-        newTopic,
-        setStatus,
-        remove
-      })
+      return Jobs.of({ primary, send, newTopic, setStatus, remove })
     })
   )
 }

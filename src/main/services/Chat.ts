@@ -5,7 +5,7 @@ import { makeLineBuffer } from '@shared/lines'
 import { isOpenAIModel } from '@shared/models'
 import { stepLine, summarizeSteps } from '@shared/steps'
 import type { Bot, Effort, MemoryRun, Message, MessageStatus, NewAttachmentInput, PathNode, Post, Session, SessionView, Settings, StreamEvent, Usage } from '@shared/types'
-import { type ConfigError, type DbError, InvalidInput, type MissingApiKey, type NotFound, ProviderError, errorMessage } from '../errors'
+import { type ConfigError, type DbError, InvalidInput, type MissingApiKey, type NotFound, ProviderError, errorMessage, quiet } from '../errors'
 import { WRITING_GUIDELINES } from '../guidelines'
 import { chatNote, jobsBlock, jobsNote, selfJobNote } from '../jobs'
 import { MEMORY_INSTRUCTIONS, askedQuestion, memoryPrompt, memorySource, parseMemoryReply, profileBlock } from '../memory'
@@ -27,16 +27,14 @@ import { notifyAll } from '../bounded'
 import { ComputerUse, type Mode, decideMode, effortFor, handsOver, modeTag, teachAnswer } from '../computer'
 import { Attachments } from './Attachments'
 import { Browser } from './Browser'
-import { Db } from './Db'
-import { SettingsStore } from './SettingsStore'
+import { Db, type DbApi } from './Db'
+import { EFFORTS, SettingsStore } from './SettingsStore'
 import { limitName, type LimitSignal } from '@shared/usage'
 import { shouldPause } from '../usage/decide'
 import { Usage as AccountUsage } from '../usage/Usage'
 
 /** Pushes stream events to every open window. */
-export class Broadcaster extends Context.Service<Broadcaster, { readonly send: (event: StreamEvent) => void }>()(
-  'chat-v2/Broadcaster'
-) {}
+export class Broadcaster extends Context.Service<Broadcaster, { readonly send: (event: StreamEvent) => void }>()('chat-v2/Broadcaster') {}
 
 export const NEW_SESSION_TITLE = 'New chat'
 
@@ -68,9 +66,12 @@ export const cleanTitle = (reply: string): string | null => {
 const chatModel = (session: Session, settings: Settings | null, botModel: string | null) =>
   isOpenAIModel(session.model) ? session.model : isOpenAIModel(botModel) ? botModel : (settings?.defaultModel ?? null)
 
-const EFFORT_ORDER: readonly Effort[] = ['low', 'medium', 'high', 'xhigh', 'max']
+/** A new reply under `parentId`, streaming, on the model the chat's replies run on. */
+const newReply = (d: DbApi, session: Session, settings: Settings | null, parentId: string) =>
+  d.insertMessage({ sessionId: session.id, parentId, role: 'assistant', content: '', status: 'streaming', model: chatModel(session, settings, d.botOf(session.id).model) })
+
 /** The lower of two efforts. */
-export const lowerEffort = (a: Effort, b: Effort): Effort => (EFFORT_ORDER.indexOf(a) <= EFFORT_ORDER.indexOf(b) ? a : b)
+export const lowerEffort = (a: Effort, b: Effort): Effort => (EFFORTS.indexOf(a) <= EFFORTS.indexOf(b) ? a : b)
 
 /** Added to the system prompt when a bot has both the browser and computer use on. */
 export const BROWSER_AND_COMPUTER_NOTE =
@@ -93,6 +94,25 @@ const sumUsage = (a: Usage | null, b: Usage): Usage =>
     : b
 
 type ChatError = DbError | NotFound | InvalidInput
+
+/** The ChatGPT sign-in, or the OpenAI API key Settings ask for. */
+const authWith =
+  (settingsStore: SettingsStore['Service']) =>
+  (settings: Settings): Effect.Effect<Auth, MissingApiKey | ConfigError> =>
+    settings.auth === 'apiKey'
+      ? settingsStore.apiKey('openai').pipe(Effect.map((key): Auth => ({ kind: 'apiKey', key })))
+      : Effect.succeed({ kind: 'login' })
+
+/** A one-off question to a small model (a title, a memory read, a job summary), with the app's sign-in. */
+export const askWith =
+  (settingsStore: SettingsStore['Service'], agent: Agent['Service']) => (model: string, system: string, prompt: string, timeout: `${number} seconds`) =>
+    Effect.gen(function* () {
+      const auth = yield* authWith(settingsStore)(yield* settingsStore.get)
+      return yield* Effect.tryPromise({
+        try: (signal) => agent.ask({ model, system, prompt, auth }, signal),
+        catch: (e) => new ProviderError({ provider: 'OpenAI', message: errorMessage(e) })
+      }).pipe(Effect.timeout(timeout))
+    })
 
 /**
  * Whether a thread's active path ends with turns nothing answered yet: a user turn (the user's or a
@@ -125,6 +145,18 @@ const unansweredEnd = (d: { activeTail: (s: Session, n: number) => readonly Path
   }
 }
 
+/** A message the user (or a bot) sends to a thread. */
+interface SendInput {
+  sessionId: string
+  parentId: string
+  text: string
+  attachmentIds: string[]
+  /** The bot sending it (a message to a worker, in its own thread); the user when left out. */
+  from?: string | null
+  /** The conversation it shows in (the primary's, for what the user says to Tomo). */
+  via?: string | null
+}
+
 /** A reply being written, for presence. */
 export interface RunningReply {
   messageId: string
@@ -138,25 +170,9 @@ export class Chat extends Context.Service<
   Chat,
   {
     readonly view: (sessionId: string) => Effect.Effect<SessionView, ChatError>
-    readonly send: (input: {
-      sessionId: string
-      parentId: string
-      text: string
-      attachmentIds: string[]
-      /** The bot sending it (a message to a worker, in its own thread); the user when left out. */
-      from?: string | null
-      /** The conversation it shows in (the primary's, for what the user says to Tomo). */
-      via?: string | null
-    }) => Effect.Effect<SessionView, ChatError>
+    readonly send: (input: SendInput) => Effect.Effect<SessionView, ChatError>
     /** `send`, for a caller that shows the chat some other way: the whole chat is not read for it. */
-    readonly add: (input: {
-      sessionId: string
-      parentId: string
-      text: string
-      attachmentIds: string[]
-      from?: string | null
-      via?: string | null
-    }) => Effect.Effect<void, ChatError>
+    readonly add: (input: SendInput) => Effect.Effect<void, ChatError>
     /**
      * A bot's message to a thread (a worker's own, or the primary's conversation): added at the end,
      * and answered at once unless a reply is still running there, in which case it is held and
@@ -196,10 +212,7 @@ export class Chat extends Context.Service<
      */
     readonly setComputerMode: (input: { sessionId: string; messageId: string; mode: Mode }) => Effect.Effect<void>
     readonly switchBranch: (input: { sessionId: string; messageId: string }) => Effect.Effect<SessionView, ChatError>
-    readonly linesSince: (
-      messageId: string,
-      fromIndex: number
-    ) => Effect.Effect<{ lines: string[]; status: MessageStatus }, ChatError>
+    readonly linesSince: (messageId: string, fromIndex: number) => Effect.Effect<{ lines: string[]; status: MessageStatus }, ChatError>
     /** What happened to the last message memory looked at (this run of the app only). */
     readonly lastMemoryRun: Effect.Effect<MemoryRun | null>
     /**
@@ -325,11 +338,7 @@ export class Chat extends Context.Service<
         broadcaster.send({ type: 'memory', sessionId, added: lastMemoryRun.added, removed: lastMemoryRun.removed })
       }
 
-      /** The ChatGPT sign-in, or the OpenAI API key Settings ask for. */
-      const authFor = (settings: Settings): Effect.Effect<Auth, MissingApiKey | ConfigError> =>
-        settings.auth === 'apiKey'
-          ? settingsStore.apiKey('openai').pipe(Effect.map((key): Auth => ({ kind: 'apiKey', key })))
-          : Effect.succeed({ kind: 'login' })
+      const authFor = authWith(settingsStore)
 
       const view = Effect.fn('Chat.view')(function* (sessionId: string) {
         const session = yield* db.require('Session', (d) => d.getSession(sessionId))
@@ -427,15 +436,6 @@ export class Chat extends Context.Service<
           broadcaster.send({ type: 'attachment', messageId, attachment: { ...attachment, messageId } })
         })
 
-      /**
-       * Streams a reply into `assistant`, durably: every completed line is appended
-       * to the row before it is broadcast, so a reloaded window can re-read it and
-       * an app crash loses at most the line in flight.
-       *
-       * `carry` is a partial last line taken back out of the row (see `reopenTail`);
-       * it seeds the buffer so the continuation completes that line instead of
-       * starting a new one.
-       */
       /** Checkpoint notes of replies that aren't on a job (the primary's own conversation): for this run only. */
       const looseNotes = new Map<string, ProgressNote[]>()
       /** Who judges a reply's checkpoints, and its job, as they are when the checkpoint comes. */
@@ -487,7 +487,14 @@ export class Chat extends Context.Service<
         }
       }
 
-      /** `opening`: a new reply to new turns (not a regeneration or a continuation), which in Tomo's chat may start it afresh. */
+      /**
+       * Streams a reply into `assistant`, durably: every completed line is appended to the row before
+       * it is broadcast, so a reloaded window can re-read it and an app crash loses at most the line
+       * in flight. `carry` is a partial last line taken back out of the row (see `reopenTail`); it
+       * seeds the buffer so the continuation completes that line instead of starting a new one.
+       * `opening`: a new reply to new turns (not a regeneration or a continuation), which in Tomo's
+       * chat may start it afresh.
+       */
       const generate = (assistant: Message, partial: string | null, carry: string | null, pausedFor: string | null = null, opening = false) => {
         const buffer = makeLineBuffer()
         if (carry !== null) buffer.push(carry)
@@ -528,12 +535,7 @@ export class Chat extends Context.Service<
           // Tomo's chat, past its budget after a pause: an automatic boundary first (rollover.ts).
           if (opening && partial === null) lineage = yield* rollover.check(session, lineage)
           const plan = yield* db.use((d) =>
-            planTurn(lineage, assistant, partial !== null, {
-              point: d.agentPoint,
-              tip: d.agentTip,
-              cost: d.agentCost,
-              exists: agent.hasSession
-            })
+            planTurn(lineage, assistant, partial !== null, { point: d.agentPoint, tip: d.agentTip, cost: d.agentCost, exists: agent.hasSession })
           )
           const usesComputer = computerOn(session, bot)
           // A new reply reads its message for what the user wants; continuing keeps the mode.
@@ -695,15 +697,7 @@ export class Chat extends Context.Service<
           yield* FiberMap.run(generations, assistant.id, generate(assistant, partial, carry, pausedFor, opening), { onlyIfMissing: true })
         })
 
-      /** A one-off question to a small model (a title, a memory read), with the chat's sign-in. */
-      const ask = (model: string, system: string, prompt: string, timeout: `${number} seconds`) =>
-        Effect.gen(function* () {
-          const auth = yield* authFor(yield* settingsStore.get)
-          return yield* Effect.tryPromise({
-            try: (signal) => agent.ask({ model, system, prompt, auth }, signal),
-            catch: (e) => new ProviderError({ provider: 'OpenAI', message: errorMessage(e) })
-          }).pipe(Effect.timeout(timeout))
-        })
+      const ask = askWith(settingsStore, agent)
 
       /**
        * Asks the title model to name a new chat. `placeholder` is the title it has meanwhile
@@ -756,19 +750,14 @@ export class Chat extends Context.Service<
             )
           )
 
-      const insertUserTurn = Effect.fn('Chat.insertUserTurn')(function* (input: {
-        sessionId: string
-        parentId: string
-        text: string
-        attachmentIds: string[]
-        from?: string | null
-        /** What a bot's turn was in the job's shared thread (a task, a message, a report). */
-        post?: Post | null
-        /** Leave it unanswered for now (a reply still runs in the thread): `drain` answers it. */
-        hold?: boolean
-        /** The conversation it shows in besides its thread (the primary's). */
-        via?: string | null
-      }) {
+      const insertUserTurn = Effect.fn('Chat.insertUserTurn')(function* (
+        input: SendInput & {
+          /** What a bot's turn was in the job's shared thread (a task, a message, a report). */
+          post?: Post | null
+          /** Leave it unanswered for now (a reply still runs in the thread): `drain` answers it. */
+          hold?: boolean
+        }
+      ) {
         if (!input.text.trim() && input.attachmentIds.length === 0)
           return yield* new InvalidInput({ message: 'Message is empty' })
         const session = yield* db.require('Session', (d) => d.getSession(input.sessionId))
@@ -790,14 +779,7 @@ export class Chat extends Context.Service<
           d.bindAttachments(input.attachmentIds, user.id)
           if (input.via) d.markVia(user.id, input.via)
           if (placeholder) d.updateSession(session.id, { title: placeholder })
-          const assistant = input.hold ? null : d.insertMessage({
-            sessionId: input.sessionId,
-            parentId: user.id,
-            role: 'assistant',
-            content: '',
-            status: 'streaming',
-            model: chatModel(session, settings, d.botOf(session.id).model)
-          })
+          const assistant = input.hold ? null : newReply(d, session, settings, user.id)
           const parent = d.getMessage(input.parentId)
           return {
             user,
@@ -828,14 +810,7 @@ export class Chat extends Context.Service<
       })
 
       /** Adds the user's message (and starts its reply); what it returns reads the chat as it then stands. */
-      const add = Effect.fn('Chat.add')(function* (input: {
-        sessionId: string
-        parentId: string
-        text: string
-        attachmentIds: string[]
-        from?: string | null
-        via?: string | null
-      }) {
+      const add = Effect.fn('Chat.add')(function* (input: SendInput) {
         yield* messageIn(input.sessionId, input.parentId)
         // While a Show-me step of this chat waits, a message answers it instead of starting a reply.
         const waiting = computer.waiting()
@@ -867,10 +842,7 @@ export class Chat extends Context.Service<
 
       const queue = Effect.fn('Chat.queue')(function* (input: { sessionId: string; text: string; from: string; post?: Post | null; via?: string | null; attachmentIds?: readonly string[] }) {
         const session = yield* db.require('Session', (d) => d.getSession(input.sessionId))
-        const { parentId, busy } = yield* db.use((d) => ({
-          parentId: d.activeLeaf(session),
-          busy: d.streamingIds(session.id).length > 0
-        }))
+        const { parentId, busy } = yield* db.use((d) => ({ parentId: d.activeLeaf(session), busy: d.streamingIds(session.id).length > 0 }))
         const turn = yield* insertUserTurn({
           sessionId: session.id,
           parentId,
@@ -928,7 +900,7 @@ export class Chat extends Context.Service<
           const end = unansweredEnd(d, session)
           if (!end.unanswered || !end.leaf) return null
           // Under the thread's last message (a post may have landed after the turns): one reply sees them all.
-          return d.insertMessage({ sessionId, parentId: end.leaf, role: 'assistant', content: '', status: 'streaming', model: chatModel(session, settings, d.botOf(session.id).model) })
+          return newReply(d, session, settings, end.leaf)
         })
         if (!assistant) return false
         yield* start(assistant, null, null, null, true)
@@ -943,11 +915,7 @@ export class Chat extends Context.Service<
        */
       const afterEnd = (sessionId: string, status: MessageStatus): Effect.Effect<void> =>
         status === 'complete' || status === 'paused' || status === 'error'
-          ? drain(sessionId).pipe(
-              Effect.catchCause((cause) =>
-                Cause.hasInterruptsOnly(cause) ? Effect.void : Effect.logWarning(`Answering held messages failed: ${errorMessage(Cause.squash(cause))}`)
-              )
-            )
+          ? drain(sessionId).pipe(quiet('Answering held messages failed', undefined))
           : Effect.void
 
       // Editing never mutates history: it adds a sibling user turn, creating a branch.
@@ -972,16 +940,7 @@ export class Chat extends Context.Service<
         meter?.clearPause(original.id)
         const session = yield* db.require('Session', (d) => d.getSession(input.sessionId))
         const settings = yield* settingsStore.get.pipe(Effect.orElseSucceed(() => null))
-        const assistant = yield* db.use((d) =>
-          d.insertMessage({
-            sessionId: input.sessionId,
-            parentId: original.parentId!,
-            role: 'assistant',
-            content: '',
-            status: 'streaming',
-            model: chatModel(session, settings, d.botOf(session.id).model)
-          })
-        )
+        const assistant = yield* db.use((d) => newReply(d, session, settings, original.parentId!))
         yield* start(assistant)
         return yield* view(input.sessionId)
       })
