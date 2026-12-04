@@ -359,16 +359,38 @@ const postOf = (r: MessageRow): Post | null => {
   return kind ? { kind, to: r.post_to, state: POST_STATES.find((s) => s === r.post_state) ?? null } : null
 }
 
+/** How long a write waits for another process's lock on chat.db before it fails. */
+export const BUSY_TIMEOUT_MS = 3000
+
 export const makeDb = (file: string) => {
   const db = new DatabaseSync(file)
+  // A failed statement may already have ended the transaction (SQLite rolls back on some errors):
+  // rolling back again would throw and hide the first error. Never leave one open either, or every
+  // later `transaction` would join it and nothing would be committed again.
+  const rollback = () => {
+    if (!db.isTransaction) return
+    try {
+      db.exec('rollback')
+    } catch {}
+  }
   // secure_delete zeroes what is deleted, so memory purged (memoryStore.purgeRecord) leaves no copy in the file.
   db.exec('pragma journal_mode = wal; pragma foreign_keys = on; pragma synchronous = normal; pragma secure_delete = on;')
+  // Another process on the same file (a second copy of the app, a test helper) makes a write wait at
+  // most this long for its lock, rather than failing at once. Writes take the lock as they begin
+  // (`begin immediate`), so two writers queue instead of each holding a read lock and waiting on the
+  // other to upgrade, the one wait busy_timeout can't end.
+  db.exec(`pragma busy_timeout = ${BUSY_TIMEOUT_MS}`)
   const version = (db.prepare('pragma user_version').get() as { user_version: number }).user_version
   MIGRATIONS.slice(version).forEach((sql, i) => {
-    db.exec('begin')
-    db.exec(sql)
-    db.exec(`pragma user_version = ${version + i + 1}`)
-    db.exec('commit')
+    db.exec('begin immediate')
+    try {
+      db.exec(sql)
+      db.exec(`pragma user_version = ${version + i + 1}`)
+      db.exec('commit')
+    } catch (e) {
+      rollback()
+      throw e
+    }
   })
 
   // Statements are compiled once and reused: loading a chat runs a few per message, and a
@@ -390,13 +412,13 @@ export const makeDb = (file: string) => {
   // Re-entrant: nested calls join the outer transaction (SQLite has no nested BEGIN).
   const transaction = <A>(f: () => A): A => {
     if (db.isTransaction) return f()
-    db.exec('begin')
+    db.exec('begin immediate')
     try {
       const result = f()
       db.exec('commit')
       return result
     } catch (e) {
-      db.exec('rollback')
+      rollback()
       throw e
     }
   }

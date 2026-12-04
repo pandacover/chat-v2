@@ -26,6 +26,8 @@ const BUDGET_MS = 20_000
 /** Past this the worker is taken to be stuck, and closed. */
 const HARD_MS = 35_000
 const PROBE_MS = 10_000
+/** Opening the worker page normally takes about 200 ms. */
+const START_MS = 15_000
 /** The most one read may ask for (the reader asks for far less). */
 const MAX_READ = 32 * 1024 * 1024
 
@@ -132,7 +134,8 @@ export const videoFrames = (path: string, times: readonly number[], edge = FRAME
     const file = await open(path, 'r')
     try {
       reading = { file, size: (await file.stat()).size }
-      const v = await worker()
+      // A worker page that never loads would hold this call, and every video call queued behind it, for good.
+      const v = await timeout(worker(), START_MS, 'The video reader did not start', close)
       const req: GrabRequest = { size: reading.size, times: [...times].sort((a, b) => a - b), snap, edge, budgetMs: BUDGET_MS }
       // A decode that hangs takes the worker with it; the next call makes a new one.
       const result = await timeout<GrabResult>(v.webContents.executeJavaScript(`window.tomoGrab(${JSON.stringify(req)})`), HARD_MS, 'Taking frames took too long', close)

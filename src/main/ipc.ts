@@ -414,7 +414,15 @@ const handlers: Record<string, Handler> = {
   // `refresh` (a view of it opened) waits for that read.
   'usage:get': () => Usage.use((u) => u.view.pipe(Effect.tap(() => Effect.forkDetach(u.refresh(false))))),
   'usage:refresh': () => Usage.use((u) => u.refresh(true)),
-  'usage:cancelPause': (messageId) => Usage.use((u) => u.cancelPause(str(messageId, 'messageId'))),
+  'usage:cancelPause': (messageId) =>
+    Effect.gen(function* () {
+      const id = str(messageId, 'messageId')
+      const paused = yield* (yield* Db).use((d) => d.usagePause(id) !== null).pipe(Effect.orElseSucceed(() => false))
+      const view = yield* Usage.use((u) => u.cancelPause(id))
+      // The reply won't go on by itself now: whoever waits on it hears it ended, and held turns are answered.
+      if (paused) yield* Chat.use((c) => c.pauseCancelled(id))
+      return view
+    }),
   'usage:jobShare': (jobId) => Usage.use((u) => u.jobShare(str(jobId, 'jobId'))),
   'usage:share': (keys, window) => Usage.use((u) => u.share({ keys: ids(keys), ...(typeof window === 'string' ? { window } : {}) })),
 

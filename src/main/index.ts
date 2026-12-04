@@ -48,6 +48,17 @@ if (!app.commandLine.hasSwitch('user-data-dir')) app.setPath('userData', join(ap
 // On Windows the key lives in the userData folder, so the name can follow the brand.
 app.setName(process.platform === 'win32' ? 'Tomo' : 'chat-v2')
 
+// One copy of the app per data folder: two would both answer the same held turns, run the same
+// schedules and queue on chat.db's write lock. A second launch focuses the first copy's window.
+if (!app.requestSingleInstanceLock()) app.exit(0)
+app.on('second-instance', () => {
+  const win = BrowserWindow.getAllWindows().find((w) => !w.isDestroyed())
+  if (!win) return
+  if (win.isMinimized()) win.restore()
+  win.show()
+  win.focus()
+})
+
 registerSchemes()
 
 const cipher: SecretCipher = {

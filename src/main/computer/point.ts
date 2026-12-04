@@ -12,6 +12,7 @@ import type { Attachment, IpcResult, NewAttachmentInput } from '@shared/types'
 import type { OverlayPointHit, OverlayPointMark } from '../../preload/computer-overlay'
 import type { ElectronOverlay } from './overlay'
 import type { Platform, PointHit } from './platform/types'
+import { orAfter, within } from '../bounded'
 import { cropFor, describePoint, dipToInput, drawMark, inputToDip, type PointDisplay } from './pointing'
 
 /** A screen capture as raw BGRA pixels. */
@@ -42,6 +43,9 @@ export interface PointerOptions {
 /** How long hovering may search a window for its controls; finishing gets longer. */
 const HOVER_BUDGET_MS = 350
 const FINISH_BUDGET_MS = 1500
+/** Past its own budget, how long a platform call may take before it's given up. */
+const GRACE_MS = 2000
+const CAPTURE_MS = 10_000
 /** How often the pointer is checked for moving to another display. */
 const FOLLOW_MS = 60
 
@@ -239,7 +243,8 @@ export const makePointer = (o: PointerOptions) => {
     try {
       const { info } = displayInfo(s.display)
       const input = dipToInput(info, { x: at.x, y: at.y, width: 0, height: 0 })
-      const hit = await p.pointAt(input.x, input.y, HOVER_BUDGET_MS).catch(() => null)
+      // Bounded here too, so a platform call that never answers can't stop hover for the rest of the session.
+      const hit = await orAfter(p.pointAt(input.x, input.y, HOVER_BUDGET_MS), HOVER_BUDGET_MS + GRACE_MS, null).catch(() => null)
       if (session !== s || s.dragging) return
       const c = hit?.control ?? null
       const reply: OverlayPointHit = {
@@ -274,10 +279,11 @@ export const makePointer = (o: PointerOptions) => {
           }
         : mark.point
       const inputAt = dipToInput(info, { ...at, width: 0, height: 0 })
-      const picking = p?.pointAt ? p.pointAt(inputAt.x, inputAt.y, FINISH_BUDGET_MS).catch(() => null) : Promise.resolve(null)
+      const picking = p?.pointAt ? orAfter(p.pointAt(inputAt.x, inputAt.y, FINISH_BUDGET_MS), FINISH_BUDGET_MS + GRACE_MS, null).catch(() => null) : Promise.resolve(null)
       await sleep(headless ? 0 : 160)
       const [shot, found] = await Promise.all([
-        capture(display).then(
+        // A capture that never returns would leave pointing stuck as saving.
+        within(capture(display), CAPTURE_MS, 'Capturing the screen').then(
           (b) => ({ ok: true as const, b }),
           (e: unknown) => ({ ok: false as const, e })
         ),

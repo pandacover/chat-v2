@@ -43,15 +43,28 @@ export const readLoginPath = (timeoutMs = 8000): Promise<string | null> => {
   return new Promise((resolve) => {
     let out = ''
     const child = spawn(shell, ['-ilc', `printf '${MARK}%s${MARK}' "$PATH"`], { stdio: ['ignore', 'pipe', 'ignore'], env: process.env })
-    const timer = setTimeout(() => child.kill('SIGKILL'), timeoutMs)
-    child.stdout.on('data', (d: Buffer) => (out += d.toString()))
+    let settled = false
+    let drain: ReturnType<typeof setTimeout> | undefined
     const done = () => {
+      if (settled) return
+      settled = true
       clearTimeout(timer)
+      clearTimeout(drain)
+      // A daemon the profile started may keep the pipe open after the shell is gone: let go of it.
+      child.stdout.destroy()
       loginPath = pathFromShell(out) ?? loginPath
       resolve(loginPath)
     }
+    const timer = setTimeout(() => {
+      child.kill('SIGKILL')
+      done()
+    }, timeoutMs)
+    child.stdout.on('data', (d: Buffer) => (out += d.toString()))
     child.on('error', done)
     child.on('close', done)
+    // 'close' waits for every holder of the pipe, a background process the profile started
+    // included: after the shell exits, what it printed is read for a moment, then that's it.
+    child.on('exit', () => (drain = setTimeout(done, 250)))
   })
 }
 

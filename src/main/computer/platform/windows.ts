@@ -73,6 +73,9 @@ export const hostTimeout = (method: string, params: Record<string, unknown> = {}
   return 15_000
 }
 
+/** How long the host may take to start and say it is ready, its first C# compile included. */
+export const HOST_READY_MS = 60_000
+
 export class HostTimeout extends Error {
   override readonly name = 'HostTimeout'
 }
@@ -84,7 +87,12 @@ export class HostTimeout extends Error {
  */
 export const makeHostChannel = (
   write: (line: string) => void,
-  opts: { timeout?: (method: string, params: Record<string, unknown>) => number; onTimeout?: (method: string) => void } = {}
+  opts: {
+    timeout?: (method: string, params: Record<string, unknown>) => number
+    onTimeout?: (method: string) => void
+    /** How long the host may take to say it is ready (it compiles its C# the first time). */
+    readyTimeoutMs?: number
+  } = {}
 ) => {
   const timeoutOf = opts.timeout ?? hostTimeout
   let nextId = 1
@@ -97,6 +105,16 @@ export const makeHostChannel = (
   })
   ready.catch(() => {}) // surfaced through call()
   let dead: Error | null = null
+  let isReady = false
+  // A host that runs but never says it is ready (a compile held up by antivirus, a load that
+  // blocks) used to hold every call forever, since a call's own timer starts after `ready`.
+  const readyMs = opts.readyTimeoutMs ?? HOST_READY_MS
+  const readyTimer = setTimeout(() => {
+    if (isReady || dead) return
+    fail(new HostTimeout(`The Windows control host didn't start within ${Math.round(readyMs / 1000)} s, so it was restarted. Try again.`))
+    opts.onTimeout?.('start')
+  }, readyMs)
+  readyTimer.unref?.()
 
   const onLine = (raw: string) => {
     const line = raw.trim()
@@ -107,7 +125,11 @@ export const makeHostChannel = (
     } catch {
       return
     }
-    if (msg.ready) return void markReady()
+    if (msg.ready) {
+      isReady = true
+      clearTimeout(readyTimer)
+      return void markReady()
+    }
     const p = msg.id != null ? pending.get(msg.id) : undefined
     if (!p) return
     pending.delete(msg.id!)
@@ -119,6 +141,7 @@ export const makeHostChannel = (
 
   /** The host is gone: fail everything waiting. */
   const fail = (e: Error) => {
+    clearTimeout(readyTimer)
     dead = e
     failReady(e)
     for (const p of pending.values()) p.reject(e)

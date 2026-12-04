@@ -238,6 +238,22 @@ describe('signIn', () => {
     expect(await codeOf(p)).toBe('aborted')
   })
 
+  test('a cancel while the callback server starts ends sign-in at once', async () => {
+    const ac = new AbortController()
+    const t0 = Date.now()
+    const p = signIn(deps(() => {}), { hostId: 'h', port: 0, signal: ac.signal, timeoutMs: 3000 })
+    // signIn is past its first check and awaiting the server: the abort lands before its listener.
+    ac.abort()
+    expect(await codeOf(p)).toBe('aborted')
+    expect(Date.now() - t0).toBeLessThan(1000)
+  })
+
+  test('a browser launch that never returns does not hold sign-in past its timeout', async () => {
+    const never = () => new Promise<void>(() => {}) as unknown as void
+    const p = codeOf(signIn(deps(never), { hostId: 'h', port: 0, timeoutMs: 50 }))
+    expect(await Promise.race([p, new Promise((r) => setTimeout(() => r('hung'), 2000))])).toBe('timeout')
+  })
+
   test('falls back to a free port when the requested one is busy', async () => {
     const busy = createServer()
     await new Promise<void>((r) => busy.listen(0, '127.0.0.1', () => r()))
