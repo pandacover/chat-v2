@@ -9,7 +9,11 @@ export default defineConfig({
   // Every package is a devDependency, so it is bundled into out/. (A package under
   // "dependencies" is left external and copied in whole: effect alone was 41 MB of app.asar.)
   main: {
-    resolve: { alias: shared }
+    resolve: { alias: shared },
+    // A property read whose value is unused is dropped. Effect's Schema left `globalThis.FormData;`
+    // at the top level, and reading it loads Node's fetch (undici) while the app starts: about a
+    // third of the time the main bundle took to run, for nothing used before the first request.
+    build: { rollupOptions: { treeshake: { propertyReadSideEffects: false } } }
   },
   preload: {
     resolve: { alias: shared },
