@@ -318,25 +318,35 @@
     </div>
 {/snippet}
 
+{#snippet recordActions(r: MemoryRecord, editable: boolean)}
+  {#if confirmPurge === r.id}
+    <span class="flex shrink-0 items-center gap-2" in:fade={{ duration: 120 }}>
+      <span class="text-[12.5px] text-fg-2">Delete it and its history for good?</span>
+      <button class="text-[12px] text-fg-3 hover:text-fg" onclick={() => (confirmPurge = null)}>Keep</button>
+      <button class="text-[12px] font-medium text-danger" onclick={() => purge(r.id)}>Delete</button>
+    </span>
+  {:else}
+    <span class="mono-label shrink-0 !text-fg-4">{r.type}</span>
+    <span class="flex shrink-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100 {why === r.id ? '' : 'opacity-0'}">
+      {#if editable}<button class="icon-btn size-[26px] !rounded-lg" use:tip={'Edit'} onclick={() => ((editing = r.id), (editDraft = r.body))}><Icon name="edit" size={14} /></button>{/if}
+      <button class="icon-btn size-[26px] !rounded-lg" use:tip={editable ? 'Why does Tomo think this?' : 'Where did this come from?'} aria-expanded={why === r.id} onclick={() => toggleWhy(r.id)}><Icon name="info" size={14} /></button>
+      <button class="icon-btn size-[26px] !rounded-lg hover:!text-danger" use:tip={'Forget this for good'} onclick={() => (confirmPurge = r.id)}><Icon name="trash" size={14} /></button>
+    </span>
+  {/if}
+{/snippet}
+
+{#snippet changes(added: string[], removed: string[], pad: string)}
+  {#each added as fact, j (j)}<div class="{pad}text-fg-2"><span class="text-fg-3">+</span> {fact}</div>{/each}
+  {#each removed as fact, j (j)}<div class="{pad}text-fg-3 line-through decoration-fg-4">{fact}</div>{/each}
+{/snippet}
+
 {#snippet playbookRow(r: MemoryRecord)}
   <li class="fact group !block">
     <div class="flex min-h-7 items-center gap-2 pl-7">
       <span class="min-w-0 flex-1">
         <span class="text-fg">{#if r.title}<span class="text-fg-3">{r.title}:</span>{' '}{/if}{plain(r.body)}</span>
       </span>
-      {#if confirmPurge === r.id}
-        <span class="flex shrink-0 items-center gap-2" in:fade={{ duration: 120 }}>
-          <span class="text-[12.5px] text-fg-2">Delete it and its history for good?</span>
-          <button class="text-[12px] text-fg-3 hover:text-fg" onclick={() => (confirmPurge = null)}>Keep</button>
-          <button class="text-[12px] font-medium text-danger" onclick={() => purge(r.id)}>Delete</button>
-        </span>
-      {:else}
-        <span class="mono-label shrink-0 !text-fg-4">{r.type}</span>
-        <span class="flex shrink-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100 {why === r.id ? '' : 'opacity-0'}">
-          <button class="icon-btn size-[26px] !rounded-lg" use:tip={'Where did this come from?'} aria-expanded={why === r.id} onclick={() => toggleWhy(r.id)}><Icon name="info" size={14} /></button>
-          <button class="icon-btn size-[26px] !rounded-lg hover:!text-danger" use:tip={'Forget this for good'} onclick={() => (confirmPurge = r.id)}><Icon name="trash" size={14} /></button>
-        </span>
-      {/if}
+      {@render recordActions(r, false)}
     </div>
     {#if why === r.id}<div class="pl-7">{@render whyPanel()}</div>{/if}
   </li>
@@ -536,8 +546,7 @@
                 </div>
                 <div class="mt-1 {r.outcome === 'error' || r.outcome === 'unreadable' ? 'text-danger' : 'text-fg-2'}">{OUTCOMES[r.outcome](r)}</div>
                 {#if r.detail}<div class="mt-0.5 font-mono text-[11.5px] break-words text-fg-3">{r.detail}</div>{/if}
-                {#each r.added as fact, j (j)}<div class="text-fg-2"><span class="text-fg-3">+</span> {fact}</div>{/each}
-                {#each r.removed as fact, j (j)}<div class="text-fg-3 line-through decoration-fg-4">{fact}</div>{/each}
+                {@render changes(r.added, r.removed, '')}
                 {#if r.dropped.length > 0}
                   <div class="mt-1 text-fg-3">Not kept, because they name things your message didn't mention: {r.dropped.join(' ')}</div>
                 {/if}
@@ -571,8 +580,7 @@
                 </div>
                 <div class="mt-1 {lastReview.outcome === 'error' || lastReview.outcome === 'unreadable' ? 'text-danger' : 'text-fg-2'}">{REVIEW[lastReview.outcome](lastReview)}</div>
                 {#if reviewRevision}
-                  {#each reviewRevision.added as fact, j (j)}<div class="text-fg-2"><span class="text-fg-3">+</span> {plain(fact)}</div>{/each}
-                  {#each reviewRevision.removed as fact, j (j)}<div class="text-fg-3 line-through decoration-fg-4">{plain(fact)}</div>{/each}
+                  {@render changes(reviewRevision.added.map(plain), reviewRevision.removed.map(plain), '')}
                 {:else}
                   {#each lastReview.changes as change, j (j)}<div class="text-fg-3">{change}</div>{/each}
                 {/if}
@@ -625,20 +633,7 @@
                         </span>
                       {/if}
                     </span>
-                    {#if confirmPurge === r.id}
-                      <span class="flex shrink-0 items-center gap-2" in:fade={{ duration: 120 }}>
-                        <span class="text-[12.5px] text-fg-2">Delete it and its history for good?</span>
-                        <button class="text-[12px] text-fg-3 hover:text-fg" onclick={() => (confirmPurge = null)}>Keep</button>
-                        <button class="text-[12px] font-medium text-danger" onclick={() => purge(r.id)}>Delete</button>
-                      </span>
-                    {:else}
-                      <span class="mono-label shrink-0 !text-fg-4">{r.type}</span>
-                      <span class="flex shrink-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100 {why === r.id ? '' : 'opacity-0'}">
-                        <button class="icon-btn size-[26px] !rounded-lg" use:tip={'Edit'} onclick={() => ((editing = r.id), (editDraft = r.body))}><Icon name="edit" size={14} /></button>
-                        <button class="icon-btn size-[26px] !rounded-lg" use:tip={'Why does Tomo think this?'} aria-expanded={why === r.id} onclick={() => toggleWhy(r.id)}><Icon name="info" size={14} /></button>
-                        <button class="icon-btn size-[26px] !rounded-lg hover:!text-danger" use:tip={'Forget this for good'} onclick={() => (confirmPurge = r.id)}><Icon name="trash" size={14} /></button>
-                      </span>
-                    {/if}
+                    {@render recordActions(r, true)}
                   {/if}
                 </div>
                 {#if why === r.id}{@render whyPanel()}{/if}
@@ -702,8 +697,7 @@
                         <span class="mono-label shrink-0 pr-1.5">Current</span>
                       {/if}
                     </div>
-                    {#each r.added as fact, j (j)}<div class="pl-[62px] text-[12.5px] text-fg-2"><span class="text-fg-3">+</span> {fact}</div>{/each}
-                    {#each r.removed as fact, j (j)}<div class="pl-[62px] text-[12.5px] text-fg-3 line-through decoration-fg-4">{fact}</div>{/each}
+                    {@render changes(r.added, r.removed, 'pl-[62px] text-[12.5px] ')}
                   </li>
                 {/each}
               </ol>
