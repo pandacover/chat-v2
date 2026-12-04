@@ -616,19 +616,17 @@ export const makeLinuxPlatform = (opts: {
 
   const capture = async (maxWidth: number, o: ShotOptions = {}): Promise<Buffer> => {
     const args = importArgs(maxWidth, o)
+    const missing = (e: unknown) => /is not installed/.test((e as Error).message)
     try {
       return await runBuf('import', args)
     } catch (e) {
-      if (!/is not installed/.test((e as Error).message)) throw e
+      if (!missing(e)) throw e
     }
     // ImageMagick 7 without the legacy commands.
     try {
       return await runBuf('magick', ['import', ...args])
     } catch (e) {
-      if (/is not installed/.test((e as Error).message)) {
-        throw new Error('ImageMagick is not installed (its import command takes screenshots for computer use on Linux)')
-      }
-      throw e
+      throw missing(e) ? new Error('ImageMagick is not installed (its import command takes screenshots for computer use on Linux)') : e
     }
   }
 
