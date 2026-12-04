@@ -3,6 +3,8 @@
 // that ToolSearch matches a tool by (toolsearch.ts), beyond its name and description.
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import type { CallToolResult, ToolAnnotations } from '@modelcontextprotocol/sdk/types.js'
+import { AjvJsonSchemaValidator } from '@modelcontextprotocol/sdk/validation/ajv'
+import type { JsonSchemaType, jsonSchemaValidator } from '@modelcontextprotocol/sdk/validation'
 import type { z } from 'zod'
 import type { McpSdkServerConfigWithInstance } from './types'
 
@@ -33,8 +35,20 @@ export const tool = <S extends z.ZodRawShape>(
   extras?: ToolExtras
 ): SdkTool<S> => ({ name, description, shape, handler, ...(extras ? { extras } : {}) })
 
+/**
+ * A JSON Schema validator that makes its Ajv instance only when something is validated. MCP clients
+ * and servers each make one up front otherwise: with every reply connecting a client and a server
+ * per tool set, that was eight Ajv instances (and their meta-schemas compiled) per message, for
+ * validation that the app's own tools never ask for. Kept per client and server, as before, so
+ * what one compiles goes when it does.
+ */
+export const lazyValidator = (): jsonSchemaValidator => {
+  let ajv: AjvJsonSchemaValidator | null = null
+  return { getValidator: <T>(schema: JsonSchemaType) => (ajv ??= new AjvJsonSchemaValidator()).getValidator<T>(schema) }
+}
+
 export const createSdkMcpServer = (o: { name: string; version?: string; tools?: ReadonlyArray<SdkTool<any>> }): McpSdkServerConfigWithInstance => {
-  const server = new McpServer({ name: o.name, version: o.version ?? '1.0.0' }, { capabilities: { tools: {} } })
+  const server = new McpServer({ name: o.name, version: o.version ?? '1.0.0' }, { capabilities: { tools: {} }, jsonSchemaValidator: lazyValidator() })
   for (const t of o.tools ?? [])
     server.registerTool(
       t.name,

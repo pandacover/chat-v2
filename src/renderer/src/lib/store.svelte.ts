@@ -16,6 +16,7 @@ import type {
   ListedSession,
   MemoryView,
   Message,
+  PathNode,
   Presence,
   SessionPatch,
   SessionView,
@@ -89,6 +90,8 @@ class AppState {
   sessions = $state<ListedSession[]>([])
   /** The open conversation: the primary bot's (kind 'primary'), or a job's thread. */
   view = $state<SessionView | null>(null)
+  /** The view's messages as the main process last sent them (not reactive), by id. */
+  private sent = new Map<string, PathNode>()
 
   // Bots and jobs. The user talks to the primary bot, in its own conversation; a job (and its thread)
   // opens when work is handed off, to a worker or to the primary itself.
@@ -701,7 +704,9 @@ class AppState {
     // Another chat: its own panel shows, with the artifacts and the browser opened in it; this
     // chat's waits for it to come back.
     this.switchPanel(this.view?.session.id ?? '', view.session.id)
-    this.view = view
+    const kept = this.view?.session.id === view.session.id ? keepUnchanged(this.view.path, this.sent, view.path) : view.path
+    this.sent = new Map(view.path.map((n) => [n.message.id, n]))
+    this.view = { ...view, path: kept }
     // A job's thread, or a bot's own thread on it: the job bar shows its bots, notes and schedules.
     const jobId = view.session.kind === 'primary' ? null : view.session.jobId
     if (jobId !== this.jobDetail?.job.id) this.jobDetail = null
@@ -1094,8 +1099,7 @@ class AppState {
       if (!message.attachments.some((a) => a.id === e.attachment.id)) message.attachments.push(e.attachment)
       return
     }
-    // A final backfill picks up anything flushed at the very end.
-    void this.backfill(e.messageId).then(() => {
+    const end = () => {
       const m = this.find(e.messageId)
       if (!m) return
       m.status = e.status
@@ -1106,8 +1110,36 @@ class AppState {
       this.liveIds.delete(e.messageId)
       this.computerDoing.delete(e.messageId)
       this.computerModes.delete(e.messageId)
-    })
+    }
+    // A window that has every line ends the reply at once; otherwise a final backfill picks up
+    // anything flushed at the very end first.
+    if (e.lines !== undefined && message.lineCount === e.lines && !this.backfilling.has(e.messageId)) end()
+    else void this.backfill(e.messageId).then(end)
   }
+}
+
+/** Whether two JSON values (what the main process sends) hold the same data. */
+const same = (a: unknown, b: unknown): boolean => {
+  if (a === b) return true
+  if (typeof a !== 'object' || typeof b !== 'object' || a === null || b === null) return false
+  if (Array.isArray(a) !== Array.isArray(b)) return false
+  const ka = Object.keys(a)
+  if (ka.length !== Object.keys(b).length) return false
+  return ka.every((k) => same((a as Record<string, unknown>)[k], (b as Record<string, unknown>)[k]))
+}
+
+/**
+ * The new path, with each message the window already shows kept as the same object when the main
+ * process sent it as before: a send hands back the whole conversation, and new objects for all of
+ * it made every message on screen update again, so each send took longer the longer the chat. A
+ * kept message also keeps what events added to it since (streamed lines, its end).
+ */
+const keepUnchanged = (shown: PathNode[], sent: Map<string, PathNode>, next: PathNode[]): PathNode[] => {
+  const byId = new Map(shown.map((n) => [n.message.id, n]))
+  return next.map((n) => {
+    const was = byId.get(n.message.id)
+    return was && same(sent.get(n.message.id), n) ? was : n
+  })
 }
 
 export const app = new AppState()

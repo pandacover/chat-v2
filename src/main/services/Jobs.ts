@@ -77,15 +77,15 @@ export class Jobs extends Context.Service<
         if (waiting?.kind === 'teach' && input.text.trim()) {
           const thread = yield* db.use((d) => d.getSession(waiting.sessionId))
           if (thread) {
-            const parentId = yield* db.use((d) => d.activePath(thread).at(-1)?.message.id ?? thread.rootId)
-            yield* chat.send({ sessionId: thread.id, parentId, text: input.text, attachmentIds: [] })
+            const parentId = yield* db.use((d) => d.activeLeaf(thread))
+            yield* chat.add({ sessionId: thread.id, parentId, text: input.text, attachmentIds: [] })
             return yield* primary
           }
         }
         // Everything else is a turn in Tomo's own conversation, waiting there while a reply runs.
         const session = yield* db.use((d) => d.primarySession())
-        const parentId = yield* db.use((d) => d.activePath(session).at(-1)?.message.id ?? session.rootId)
-        yield* chat.send({ sessionId: session.id, parentId, text: input.text, attachmentIds: input.attachmentIds, via: session.id })
+        const parentId = yield* db.use((d) => d.activeLeaf(session))
+        yield* chat.add({ sessionId: session.id, parentId, text: input.text, attachmentIds: input.attachmentIds, via: session.id })
         return yield* primary
       })
 

@@ -447,7 +447,16 @@ export interface SettingsPatch {
 
 export type StreamEvent =
   | { type: 'line'; messageId: string; index: number; text: string }
-  | { type: 'done'; messageId: string; status: MessageStatus; error: string | null; usage: Usage | null; model: string | null }
+  | {
+      type: 'done'
+      messageId: string
+      status: MessageStatus
+      error: string | null
+      usage: Usage | null
+      model: string | null
+      /** How many lines the reply has stored: a window that has them all needs not ask for more. */
+      lines?: number
+    }
   /** A new chat's generated title, replacing the one taken from its first message. */
   | { type: 'title'; sessionId: string; title: string }
   /** Memory changed after a message (learned in the background, so this can arrive any time). */

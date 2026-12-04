@@ -203,6 +203,9 @@ export interface JobsDbDeps {
   forkSession: (sessionId: string, messageId: string) => Session
   deleteSession: (id: string) => { files: string[]; agentSessions: string[] }
   activePath: (session: Session) => PathNode[]
+  activeLeaf: (session: Session) => string
+  activeIds: (session: Session) => string[]
+  pathNodes: (session: Session, ids: string[]) => PathNode[]
   insertMessage: (m: NewMessage) => Message
   getMessage: (id: string) => Message | undefined
 }
@@ -222,7 +225,7 @@ export interface NewMessage {
 /** The primary's conversation shows this many of its latest turns. */
 export const PRIMARY_TURNS = 80
 
-export const makeJobsDb = ({ all, one, run, transaction, getSession, createSession, forkSession, deleteSession, activePath, insertMessage, getMessage }: JobsDbDeps) => {
+export const makeJobsDb = ({ all, one, run, transaction, getSession, createSession, forkSession, deleteSession, activePath, activeLeaf, activeIds, pathNodes, insertMessage, getMessage }: JobsDbDeps) => {
   const primaryBot = (): Bot => {
     const row = one<BotRow>('select * from bots where is_primary = 1')
     if (row) return toBot(row)
@@ -304,7 +307,7 @@ export const makeJobsDb = ({ all, one, run, transaction, getSession, createSessi
     })
 
   /** The message the active path of a thread ends on (its root when empty). */
-  const leafOf = (session: Session) => activePath(session).at(-1)?.message.id ?? session.rootId
+  const leafOf = (session: Session) => activeLeaf(session)
 
   const seqOf = (messageId: string) => one<{ seq: number }>('select seq from messages where id = ?', messageId)?.seq ?? 0
 
@@ -455,13 +458,17 @@ export const makeJobsDb = ({ all, one, run, transaction, getSession, createSessi
     for (const sessionId of new Set(sent.map((m) => m.session_id))) {
       const session = getSession(sessionId)
       if (!session) continue
-      const path = activePath(session)
+      // Only the turns sent here and the replies under them are read, not the whole conversation.
+      const ids = activeIds(session)
+      const wanted = ids.flatMap((id, i) => (order.has(id) ? [id, ...(ids[i + 1] ? [ids[i + 1]!] : [])] : []))
+      const nodes = new Map(pathNodes(session, [...new Set(wanted)]).map((n) => [n.message.id, n]))
       let floor = 0
-      path.forEach((node, i) => {
-        const own = order.get(node.message.id)
-        if (own === undefined) return
+      ids.forEach((id, i) => {
+        const own = order.get(id)
+        const node = nodes.get(id)
+        if (own === undefined || !node) return
         const seq = session.kind === 'primary' ? (floor = Math.max(floor, own)) : own
-        const next = path[i + 1]
+        const next = ids[i + 1] === undefined ? undefined : nodes.get(ids[i + 1]!)
         const answered = node.message.role === 'user' && next?.message.role === 'assistant' && !next.message.post
         // A bot's report or message here, and the primary's answer to it, are about the bot's job.
         const jobId = session.kind === 'primary' && node.message.authorBotId && node.message.post?.kind !== 'topic' ? (jobOfTurn(node.message.id)?.id ?? null) : null

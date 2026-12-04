@@ -3,7 +3,7 @@
 // results) and points at the entry before it, so a session is a tree: resuming at an entry reads its
 // chain back to the start, and a fork copies that chain into a new file. An entry's uuid is the
 // uuid of the message the query emitted for it, which the app keeps as its checkpoint.
-import { existsSync, mkdirSync, readFileSync } from 'node:fs'
+import { closeSync, mkdirSync, openSync, readFileSync, readSync, statSync } from 'node:fs'
 import { appendFile, mkdir } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 
@@ -28,10 +28,8 @@ export interface Entry {
 
 export const sessionFile = (dir: string, id: string) => join(dir, `${id}.jsonl`)
 
-export const readEntries = (file: string): Entry[] => {
-  if (!existsSync(file)) return []
-  const out: Entry[] = []
-  for (const line of readFileSync(file, 'utf8').split('\n')) {
+const parseEntries = (text: string, out: Entry[]) => {
+  for (const line of text.split('\n')) {
     if (!line.trim()) continue
     try {
       const e = JSON.parse(line) as Entry
@@ -41,6 +39,63 @@ export const readEntries = (file: string): Entry[] => {
     }
   }
   return out
+}
+
+/**
+ * Sessions read lately, by file: their entries and how many bytes of the file they came from.
+ * A session's file only grows (entries are appended), and every turn of a chat resumes it, so
+ * a turn reads only what was appended since, not the whole conversation again: in a long chat
+ * with tool output that was megabytes parsed per message. A file that shrank or changed in
+ * another way is read whole.
+ */
+const recent = new Map<string, { size: number; mtimeMs: number; ino: number; entries: Entry[] }>()
+const RECENT_FILES = 16
+
+export const readEntries = (file: string): Entry[] => {
+  let st: { size: number; mtimeMs: number; ino: number }
+  try {
+    st = statSync(file)
+  } catch {
+    recent.delete(file)
+    return []
+  }
+  const known = recent.get(file)
+  recent.delete(file)
+  let entries: Entry[]
+  if (known && known.ino === st.ino && known.size === st.size && known.mtimeMs === st.mtimeMs) entries = known.entries
+  else if (known && known.ino === st.ino && st.size > known.size) {
+    // Only up to the last complete line: one still being written is read next time.
+    const tail = readFrom(file, known.size, st.size)
+    const end = tail.lastIndexOf(0x0a) + 1
+    entries = parseEntries(tail.subarray(0, end).toString('utf8'), known.entries.slice())
+    st = { ...st, size: known.size + end }
+  } else {
+    const all = readFileSync(file)
+    const end = all.lastIndexOf(0x0a) + 1
+    // A last line with no newline (cut off by a crash) still counts if it parses, as before.
+    entries = parseEntries(all.toString('utf8'), [])
+    if (end < all.length) return entries
+    st = { ...st, size: end }
+  }
+  recent.set(file, { ...st, entries })
+  if (recent.size > RECENT_FILES) recent.delete(recent.keys().next().value!)
+  return entries.slice()
+}
+
+const readFrom = (file: string, from: number, to: number) => {
+  const fd = openSync(file, 'r')
+  try {
+    const buf = Buffer.alloc(to - from)
+    let read = 0
+    while (read < buf.length) {
+      const n = readSync(fd, buf, read, buf.length - read, from + read)
+      if (n === 0) break
+      read += n
+    }
+    return buf.subarray(0, read)
+  } finally {
+    closeSync(fd)
+  }
 }
 
 /** The entries from the start of the session to `at` (the newest entry when absent), oldest first. */

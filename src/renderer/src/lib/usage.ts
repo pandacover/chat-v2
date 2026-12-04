@@ -1,6 +1,8 @@
 import type { Usage } from '@shared/types'
 
-const n = (v: number) => v.toLocaleString('en-US')
+// One formatter for all: toLocaleString makes a new one for every number.
+const numbers = new Intl.NumberFormat('en-US')
+const n = (v: number) => numbers.format(v)
 
 /** Dollars, with enough precision for fractions of a cent. */
 export const formatCost = (cost: number) => {
