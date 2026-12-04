@@ -10,7 +10,7 @@ import type { PermissionResult } from './runtime'
 import { MODULES, RULE_IDS, RULE_ITEMS, type ModuleId, type RuleId, type Rules, type Verdict, ruleValue } from '@shared/rules'
 import type { Bot } from '@shared/types'
 import { isReadOnlyCommand } from '../computer/policy'
-import type { RunContext, ToolModuleFactory } from './module'
+import { DENIED, ownsTool, type RunContext, type ToolModuleFactory } from './module'
 
 /** What access is worked out from. */
 export type AccessBot = Pick<Bot, 'name' | 'modules' | 'rules' | 'isPrimary'>
@@ -168,8 +168,6 @@ export interface Gate {
   readonly ask: (ctx: RunContext, title: string, detail: string, signal: AbortSignal, rule?: RuleId) => Promise<boolean>
 }
 
-const DENIED = 'The user denied this.'
-
 /**
  * A tool set whose own tools go through the bot's rules first: blocked calls are refused, asked
  * ones wait for the user's OK. Its own permission rule (if any) runs after.
@@ -178,9 +176,8 @@ export const ruled =
   (make: ToolModuleFactory, gate: Gate): ToolModuleFactory =>
   (ctx) => {
     const m = make(ctx)
-    const own = (name: string) => name.startsWith(`mcp__${m.name}__`) || (m.builtins?.includes(name) ?? false)
     const canUseTool = async (name: string, input: Record<string, unknown>, signal: AbortSignal): Promise<PermissionResult | null> => {
-      if (!own(name)) return m.canUseTool ? m.canUseTool(name, input, signal) : null
+      if (!ownsTool(m, name)) return m.canUseTool ? m.canUseTool(name, input, signal) : null
       const d = gate.decide(name, input)
       if (d.verdict === 'block') return { behavior: 'deny', message: d.reason ?? DENIED }
       if (d.verdict === 'ask' && !(await gate.ask(ctx, d.title, d.detail, signal, d.rule ?? undefined).catch(() => false))) return { behavior: 'deny', message: DENIED }

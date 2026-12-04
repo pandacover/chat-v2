@@ -9,7 +9,7 @@ import type { McpServerConfig, McpServerStatus } from './runtime'
 import { type McpCheck, type McpToolInfo, mcpToolKey, mcpVerdict } from '@shared/mcp'
 import { ellipsize as short, type Step } from '@shared/steps'
 import type { McpServer } from '../services/McpStore'
-import type { RunContext, ToolModule, ToolModuleFactory } from './module'
+import { DENIED, type RunContext, type ToolModule, type ToolModuleFactory } from './module'
 
 /** How long one tool call may run before the agent runtime gives up on it. */
 const TOOL_TIMEOUT_MS = 5 * 60_000
@@ -101,8 +101,6 @@ export const mcpInstructions = (s: Pick<McpServer, 'name' | 'note' | 'tools' | '
  * itself marks destructive.
  */
 export type McpAsk = (ctx: RunContext, title: string, detail: string, signal: AbortSignal, deputy: boolean) => Promise<boolean>
-
-const DENIED = 'The user denied this.'
 
 /**
  * Every argument of a call, for its approval card and step line: `key: value`, JSON for what isn't

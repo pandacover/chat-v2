@@ -5,16 +5,10 @@
 // there (its checkpoint). A new turn resumes the session of the reply it answers at that
 // checkpoint: in place when that reply is still the newest in its session, on a copy (a fork) when
 // the chat has since branched from there. The user message is then all the prompt carries, and
-// The agent runtime sends the earlier turns, tool calls and results included, as they were, so they come
-// from the prompt cache.
-//
-// Measured with Haiku 5.5 on a chat whose first turn pasted ~10k tokens: the third turn cost
-// $0.000118 resumed (62 tokens written to the cache) against $0.000188 with the earlier turns
-// sent again as text in a fresh session (about 440 written: The agent runtime puts its environment
-// block after the user's text, so each turn's cache entry starts over from the newest message).
-// Both took 2.6 to 3.4 s, most of it starting the agent runtime. A fresh session is still the fallback
-// when there is no session to resume: chats from before Claude, and replies that failed before
-// writing anything. Its user message then carries the earlier turns as a transcript.
+// the agent runtime sends the earlier turns, tool calls and results included, as they were, so they
+// come from the prompt cache. A fresh session is the fallback when there is no session to resume
+// (old chats, and replies that failed before writing anything): its user message then carries the
+// earlier turns as a transcript.
 import { summarizeSteps } from '@shared/steps'
 import type { Message } from '@shared/types'
 

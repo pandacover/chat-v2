@@ -49,6 +49,12 @@ export interface ToolModule {
   readonly end?: () => Promise<void>
 }
 
+/** Whether `name` is one of the tool set's own tools: its server's, or a built-in it brings. */
+export const ownsTool = (m: ToolModule, name: string) => name.startsWith(`mcp__${m.name}__`) || (m.builtins?.includes(name) ?? false)
+
+/** What the model is told of a call the user refused. */
+export const DENIED = 'The user denied this.'
+
 /** What a tool's work behind a tool set answers: words for the model, and a step line for the user. */
 export interface ToolResult {
   ok: boolean

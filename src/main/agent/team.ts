@@ -139,10 +139,9 @@ export const rosterLines = (bots: readonly Bot[], me: Bot, connections?: Connect
     .filter((b) => b.id !== me.id)
     .map((b) => {
       const about = (b.instructions ?? '').split('\n').find((l) => l.trim())?.trim().slice(0, 160)
-      const tools = b.modules.map((m) => MODULES.find((x) => x.id === m)?.label ?? m).join(', ')
       const servers = connections?.get(b.id) ?? []
       const connected = servers.length ? `; MCP servers: ${servers.join(', ')}` : ''
-      return `- ${b.name}${b.isPrimary ? ' (the primary)' : ''}${about ? `: ${about}` : ''} (tools: ${tools || 'none beyond memory and notes'}${connected})`
+      return `- ${b.name}${b.isPrimary ? ' (the primary)' : ''}${about ? `: ${about}` : ''} (tools: ${b.modules.length ? toolsLabel(b.modules) : 'none beyond memory and notes'}${connected})`
     })
     .join('\n')
 

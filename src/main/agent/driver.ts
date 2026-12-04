@@ -17,7 +17,7 @@ import { Context, Layer } from 'effect'
 import { ellipsize, type Step } from '@shared/steps'
 import type { Effort, NewAttachmentInput, Usage } from '@shared/types'
 import { errorMessage } from '../errors'
-import type { RunContext, ToolModule, ToolModuleFactory } from './module'
+import { ownsTool, type RunContext, type ToolModule, type ToolModuleFactory } from './module'
 import type { HookAnswer, Pause, Watch, WatchControl } from './watch'
 import { type AccountReading, REJECTED, probeAccount, rateLimitOf } from '../usage/sdk'
 
@@ -289,7 +289,7 @@ const permit =
   async (name, input, { signal }) => {
     if (name === 'ToolSearch') return { behavior: 'allow', updatedInput: input }
     for (const m of modules) {
-      const own = name.startsWith(`mcp__${m.name}__`) || (m.builtins?.includes(name) ?? false)
+      const own = ownsTool(m, name)
       const answer = m.canUseTool ? await m.canUseTool(name, input, signal) : null
       if (answer) return answer.behavior === 'allow' ? { updatedInput: input, ...answer } : answer
       if (own && !m.canUseTool) return { behavior: 'allow', updatedInput: input }
