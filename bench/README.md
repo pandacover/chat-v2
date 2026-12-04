@@ -85,3 +85,36 @@ xvfb-run -a node scripts/bench/feedback.mjs <playwright-core dir> --label <name>
 | send (Tomo) | 2.7 | 2.4 | 2.4 | 2.8 |
 
 All times in ms. "Open job" shows the row selected and the chat dimmed at once; the chat itself still lands when it loads.
+
+## Final: `main` vs `claude/tomo-final`
+
+`claude/tomo-final` is the OpenAI branch with the reliability, deadlock, optimistic UI and long-chat work merged in, plus the code cuts. Both were measured back to back on the same machine (Linux, 4 vCPU Xeon 2.3 GHz, 15.7 GB), with the same scripts: `run.mjs --runs 5 --messages 10`, then `long-chat.mjs` with 200 messages. On `main`, the scripts from this branch were copied in uncommitted, since `main` has no `long-chat.mjs`.
+
+- `final-compare-main.json`, `long-chat-final-compare-main.json`: `main` at e51a195.
+- `final-compare-tomo-final.json`, `long-chat-final-compare-tomo-final.json`: `claude/tomo-final` at 9500103.
+
+Ratio is main divided by final, so above 1 means the final branch is faster or smaller.
+
+| Metric | main | final | Ratio |
+| --- | --- | --- | --- |
+| Message, app overhead (median of 10) | 402 ms | 19 ms | 21.2x |
+| Before the model request | 339 ms | 14 ms | 24.2x |
+| After the model answers | 61 ms | 5 ms | 12.2x |
+| First message | 451 ms | 67 ms | 6.7x |
+| Long chat, messages 1 to 20 (median) | 413 ms | 17 ms | 24.3x |
+| Long chat, messages 181 to 200 (median) | 416 ms | 21 ms | 19.8x |
+| First window after launch | 381 ms | 381 ms | 1.0x |
+| Composer ready after launch | 481 ms | 447 ms | 1.08x |
+| Memory, idle, all processes | 704 MB | 705 MB | 1.0x |
+| Memory, idle, main process | 202 MB | 195 MB | 1.03x |
+| Memory after 10 messages | 762 MB | 749 MB | 1.02x |
+| Unpacked app | 642 MB | 283 MB | 2.3x |
+| Files outside app.asar | 356 MB | 0 MB | n/a |
+| Built main bundle | 2.6 MB | 3.4 MB | 0.76x (own runtime now bundled) |
+| SQLite: write 4000 messages, 40000 lines | 1472 ms | 1343 ms | 1.10x |
+| SQLite: load a chat's path | 0.39 ms | 0.56 ms | 0.70x |
+| SQLite: list chats | 1.53 ms | 1.57 ms | 0.97x |
+| Tests | 498 pass in 33 s | 633 pass in 40 s | 135 more tests |
+| Typecheck | 9.2 s | 9.3 s | 1.0x |
+
+Message times use a local stand-in model that answers at once, so they are Tomo's own overhead, not the model's. Real replies are dominated by the model, so a user will not see a 21x faster reply end to end. SQLite times are sub-millisecond and move by a few tenths between runs.

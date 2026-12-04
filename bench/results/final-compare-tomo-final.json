@@ -1,0 +1,195 @@
+{
+  "label": "final-compare-tomo-final",
+  "commit": "9500103fc800cf125754460fbc73ab6277b9a119",
+  "date": "2026-12-04T12:59:40.435Z",
+  "machine": {
+    "platform": "linux",
+    "release": "6.18.44-fc-v1252",
+    "cpus": 4,
+    "cpu": "Intel(R) Xeon(R) Processor @ 2.30GHz",
+    "memoryGb": 15.7
+  },
+  "versions": {
+    "node": "v22.23.5",
+    "bun": "1.4.4",
+    "electron": "44.7.2"
+  },
+  "tests": {
+    "ms": 40143,
+    "pass": 633,
+    "fail": 0,
+    "skip": 26,
+    "ok": true
+  },
+  "typecheck": {
+    "ms": 9250.3,
+    "ok": true
+  },
+  "build": {
+    "ms": 2210.9,
+    "outMb": 8.8,
+    "mainKb": 3410.3,
+    "preloadKb": 7.4,
+    "rendererMb": 5.5
+  },
+  "package": {
+    "ok": true,
+    "ms": 3823.7,
+    "target": "linux dir",
+    "appMb": 282.9,
+    "asarMb": 8.9,
+    "asarUnpackedMb": 0,
+    "unpackedModules": []
+  },
+  "startup": {
+    "firstWindowMs": {
+      "median": 381,
+      "min": 361,
+      "max": 407,
+      "runs": [
+        381,
+        407,
+        384,
+        361,
+        362
+      ]
+    },
+    "pageLoadedMs": {
+      "median": 382,
+      "min": 369,
+      "max": 418,
+      "runs": [
+        382,
+        418,
+        391,
+        372,
+        369
+      ]
+    },
+    "composerReadyMs": {
+      "median": 447,
+      "min": 435,
+      "max": 480,
+      "runs": [
+        447,
+        480,
+        468,
+        444,
+        435
+      ]
+    },
+    "idleMemoryMb": {
+      "median": 705.3,
+      "min": 701,
+      "max": 706.5,
+      "runs": [
+        705.8,
+        705.3,
+        701.3,
+        706.5,
+        701
+      ]
+    },
+    "idleMainMemoryMb": {
+      "median": 195.3,
+      "min": 191.7,
+      "max": 196.2,
+      "runs": [
+        196.2,
+        196.1,
+        195.3,
+        195.1,
+        191.7
+      ]
+    },
+    "idleMainHeapMb": {
+      "median": 11.6,
+      "min": 11.6,
+      "max": 11.7,
+      "runs": [
+        11.6,
+        11.6,
+        11.6,
+        11.6,
+        11.7
+      ]
+    },
+    "processes": 6
+  },
+  "messages": {
+    "api": "openai",
+    "firstMessage": {
+      "total": 67,
+      "before": 50,
+      "after": 16,
+      "modelRequests": 1,
+      "api": "openai"
+    },
+    "totalMs": {
+      "median": 19,
+      "min": 17,
+      "max": 21,
+      "runs": [
+        20,
+        20,
+        21,
+        18,
+        17,
+        19,
+        18,
+        19,
+        20
+      ]
+    },
+    "beforeModelMs": {
+      "median": 14,
+      "min": 13,
+      "max": 16,
+      "runs": [
+        15,
+        15,
+        16,
+        13,
+        13,
+        14,
+        13,
+        13,
+        14
+      ]
+    },
+    "afterModelMs": {
+      "median": 5,
+      "min": 4,
+      "max": 5,
+      "runs": [
+        5,
+        5,
+        4,
+        4,
+        4,
+        5,
+        5,
+        5,
+        5
+      ]
+    },
+    "modelRequestsPerMessage": 1,
+    "memoryAfterMb": {
+      "totalMb": 748.5,
+      "mainMb": 205.5,
+      "processes": 6
+    }
+  },
+  "sqlite": {
+    "ok": true,
+    "chats": 50,
+    "messages": 4000,
+    "lines": 40000,
+    "writeMs": 1342.63,
+    "perMessageWriteUs": 335.66,
+    "perLineWriteUs": 33.57,
+    "loadChatPathMs": 0.56,
+    "loadLineageMs": 0.33,
+    "listChatsMs": 1.57
+  }
+}
