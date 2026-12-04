@@ -1,5 +1,5 @@
 // Svelte transitions don't honour prefers-reduced-motion on their own; these do.
-import { fade as svelteFade, fly as svelteFly, scale as svelteScale, slide as svelteSlide } from 'svelte/transition'
+import { fade as svelteFade, fly as svelteFly, slide as svelteSlide } from 'svelte/transition'
 import type { FadeParams, FlyParams, ScaleParams, SlideParams } from 'svelte/transition'
 
 const reduce = window.matchMedia('(prefers-reduced-motion: reduce)')
@@ -31,5 +31,20 @@ export const collapse = (node: Element, p: { duration?: number } = {}) => {
     css: (t: number) => `overflow:hidden;height:${t * h}px;margin-top:${mt * t - gap * (1 - t)}px;opacity:${t}`
   })
 }
-export const pop =(node: Element, p: ScaleParams = {}) =>
-  svelteScale(node, gate({ duration: 180, easing: ease, start: 0.97, opacity: 0, ...p }))
+/**
+ * Grows in from a little smaller, fading in. Svelte's own scale reads the element's computed
+ * transform and opacity first, which makes the browser work out the page's styles at once, once
+ * per pop: the send button pops twice a message. Nothing that pops has a transform or opacity of
+ * its own, so this starts from none and skips that read.
+ */
+export const pop = (_node: Element, p: ScaleParams = {}) => {
+  const { start = 0.97, opacity = 0, ...rest } = p
+  const sd = 1 - start
+  const od = 1 - opacity
+  return gate({
+    duration: 180,
+    easing: ease,
+    ...rest,
+    css: (_t: number, u: number) => `transform: scale(${1 - sd * u}); opacity: ${1 - od * u}`
+  })
+}

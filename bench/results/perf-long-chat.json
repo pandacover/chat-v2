@@ -1,0 +1,7 @@
+{
+  "what": "Median ms from Enter to the finished reply, per 20 messages, in one chat of 200 messages (mock model). scripts/bench/long-chat.mjs logic, same machine, base f00065b vs claude/tomo-perf.",
+  "machine": "linux, 4 CPU Intel Xeon 2.30GHz, xvfb",
+  "buckets": ["1-20", "21-40", "41-60", "61-80", "81-100", "101-120", "121-140", "141-160", "161-180", "181-200"],
+  "before": [27, 27, 37, 51, 55, 56, 52, 64, 62, 57],
+  "after": [24, 26, 26, 27, 36, 40, 34, 38, 42, 41]
+}

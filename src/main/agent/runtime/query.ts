@@ -12,7 +12,7 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js'
 import { BUILTINS } from './builtins'
 import { ApiError, abortError, backoff, sleep, streamResponse, type ClientOptions, type ResponseEvent } from './client'
-import { SEARCH_HINT } from './mcp'
+import { SEARCH_HINT, lazyValidator } from './mcp'
 import { costOf, reasonsAlways } from './pricing'
 import { chainOf, inputOf, readEntries, sessionFile, SessionWriter, type Entry, type Item } from './sessions'
 import { apiName, apiTool, searchAnswer, searchTools, TOOL_SEARCH, toolSearchDef, type ToolDef } from './tools'
@@ -140,7 +140,7 @@ const connectServer = (name: string, config: McpServerConfig, deferred: boolean,
   let stderr = ''
   /** A connected client: the in-process server's pair, or a new transport to the user's server. */
   const connect = async () => {
-    const client = new Client({ name: 'tomo', version: VERSION }, { capabilities: {} })
+    const client = new Client({ name: 'tomo', version: VERSION }, { capabilities: {}, jsonSchemaValidator: lazyValidator() })
     if (config.type === 'sdk') {
       const [ours, theirs] = InMemoryTransport.createLinkedPair()
       await config.instance.connect(theirs)

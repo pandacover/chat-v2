@@ -212,8 +212,13 @@
     }
   })
 
+  // What opens the chat at its end again: another chat, or a message added at its end (one the
+  // user sent included). Not every new copy of the same chat: each made the thread lay out at once.
+  const sessionId = $derived(view?.session.id)
+  const lastId = $derived(view?.path.at(-1)?.message.id)
   $effect(() => {
-    void view?.session.id
+    void sessionId
+    void lastId
     pinned = true
     seenTop = seenHeight = 0
     // A chat opens at its end, also when its thread is as tall as the last one's (a fork of its

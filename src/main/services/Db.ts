@@ -407,7 +407,19 @@ export const makeDb = (file: string) => {
   }
   const all = <T>(sql: string, ...params: SQLInputValue[]) => prepare(sql).all(...params) as unknown as T[]
   const one = <T>(sql: string, ...params: SQLInputValue[]) => prepare(sql).get(...params) as unknown as T | undefined
-  const run = (sql: string, ...params: SQLInputValue[]) => prepare(sql).run(...params)
+  /**
+   * The visible conversation's ids by chat, kept from one read to the next: a send reads them
+   * several times, and walking a long chat each time made every message slower than the one
+   * before. A message added keeps them up to date (insertMessage); any other write that can
+   * change the visible conversation, and a rolled-back transaction, forgets them all.
+   */
+  const pathCache = new Map<string, { rootId: string; ids: string[] }>()
+  const MOVES_PATH = /active_child_id|parent_id|delete\s+from\s+(messages|sessions)/i
+  const run = (sql: string, ...params: SQLInputValue[]) => {
+    // A new row changes no conversation by itself (a message's parent is set to show it apart).
+    if (MOVES_PATH.test(sql) && !/^\s*insert\s/i.test(sql)) pathCache.clear()
+    return prepare(sql).run(...params)
+  }
 
   // Re-entrant: nested calls join the outer transaction (SQLite has no nested BEGIN).
   const transaction = <A>(f: () => A): A => {
@@ -419,6 +431,7 @@ export const makeDb = (file: string) => {
       return result
     } catch (e) {
       rollback()
+      pathCache.clear()
       throw e
     }
   }
@@ -523,7 +536,14 @@ export const makeDb = (file: string) => {
       m.post?.to ?? null,
       m.post?.state ?? null
     )
-    run('update messages set active_child_id = ? where id = ?', id, m.parentId)
+    prepare('update messages set active_child_id = ? where id = ?').run(id, m.parentId)
+    // The new message is now its parent's shown reply: when the parent is in the visible
+    // conversation, that conversation now ends at the new message.
+    const cached = pathCache.get(m.sessionId)
+    if (cached && m.parentId) {
+      const at = m.parentId === cached.rootId ? 0 : cached.ids.indexOf(m.parentId) + 1
+      if (at > 0 || m.parentId === cached.rootId) cached.ids = [...cached.ids.slice(0, at), id]
+    }
     run('update sessions set updated_at = ? where id = ?', now, m.sessionId)
     // A bot reporting back is news in the thread until the user opens it.
     if (m.post?.kind === 'report') run(`update sessions set ${NEWS_AT} where id = ?`, now, m.sessionId)
@@ -563,50 +583,89 @@ export const makeDb = (file: string) => {
     })
 
   /**
-   * The visible conversation: follow `active_child_id` from the root, skipping the root itself.
-   * The chat's tree is read once without its text and walked here, then the path's rows are read
-   * in one go: walking it a row at a time, and asking each message's siblings apart, was two
-   * queries per message every time a chat opened or a message was sent.
+   * The ids of the visible conversation, root excluded: `active_child_id` followed from the root,
+   * in one recursive query over the primary key. Reading the chat's whole tree to walk it here
+   * cost a row per message of the chat (every branch included) each time a message was sent.
+   * Stops where the walk leaves the session or comes back to a message it has passed.
    */
-  const activePath = (session: Session): PathNode[] => {
-    const tree = all<{ id: string; parent_id: string | null; active_child_id: string | null }>(
-      'select id, parent_id, active_child_id from messages where session_id = ? order by seq',
+  const activeIds = (session: Session): string[] => {
+    const cached = pathCache.get(session.id)
+    if (cached && cached.rootId === session.rootId) return cached.ids.slice()
+    const ids = walkActive(session)
+    pathCache.set(session.id, { rootId: session.rootId, ids })
+    return ids.slice()
+  }
+
+  const walkActive = (session: Session): string[] => {
+    const rows = all<{ id: string; n: number }>(
+      `with recursive walk(id, n) as (
+         select active_child_id, 1 from messages where id = ? and session_id = ? and active_child_id is not null
+         union all
+         select m.active_child_id, w.n + 1 from walk w join messages m on m.id = w.id
+         where m.session_id = ? and m.active_child_id is not null and w.n < (select count(*) from messages where session_id = ?)
+       )
+       select w.id, w.n from walk w join messages m on m.id = w.id and m.session_id = ? order by w.n`,
+      session.rootId,
+      session.id,
+      session.id,
+      session.id,
       session.id
     )
-    const byId = new Map(tree.map((m) => [m.id, m]))
-    const children = new Map<string, string[]>()
-    for (const m of tree) {
-      if (!m.parent_id) continue
-      const list = children.get(m.parent_id)
-      if (list) list.push(m.id)
-      else children.set(m.parent_id, [m.id])
-    }
     const ids: string[] = []
     const seen = new Set<string>()
-    let cursor = byId.get(session.rootId)
-    while (cursor?.active_child_id && !seen.has(cursor.active_child_id)) {
-      seen.add(cursor.active_child_id)
-      cursor = byId.get(cursor.active_child_id)
-      if (cursor) ids.push(cursor.id)
+    for (const [i, r] of rows.entries()) {
+      if (r.n !== i + 1 || seen.has(r.id)) break
+      seen.add(r.id)
+      ids.push(r.id)
     }
+    return ids
+  }
+
+  /** The newest message of the visible conversation, or the root when it is empty. */
+  const activeLeaf = (session: Session): string => activeIds(session).at(-1) ?? session.rootId
+
+  /** Path nodes for `ids` (consecutive messages of the visible conversation), with their siblings. */
+  const pathNodes = (session: Session, ids: string[]): PathNode[] => {
     if (ids.length === 0) return []
     const rows = new Map(
       all<MessageRow>('select * from messages where id in (select value from json_each(?))', JSON.stringify(ids)).map((r) => [r.id, r])
     )
-    return toMessages(ids.flatMap((id) => rows.get(id) ?? [])).map((message) => {
+    const messages = toMessages(ids.flatMap((id) => rows.get(id) ?? []))
+    const parents = [...new Set(messages.flatMap((m) => (m.parentId ? [m.parentId] : [])))]
+    const children = new Map<string, string[]>()
+    for (const c of all<{ id: string; parent_id: string }>(
+      'select id, parent_id from messages where parent_id in (select value from json_each(?)) and session_id = ? order by seq',
+      JSON.stringify(parents),
+      session.id
+    )) {
+      const list = children.get(c.parent_id)
+      if (list) list.push(c.id)
+      else children.set(c.parent_id, [c.id])
+    }
+    return messages.map((message) => {
       const siblingIds = message.parentId ? (children.get(message.parentId) ?? [message.id]) : [message.id]
       return { message, siblingIds, siblingIndex: siblingIds.indexOf(message.id) }
     })
   }
 
-  /** Root-to-node ancestry of a message (including the node, excluding the root). */
+  /** The visible conversation: follow `active_child_id` from the root, skipping the root itself. */
+  const activePath = (session: Session): PathNode[] => pathNodes(session, activeIds(session))
+
+  /** The last `count` messages of the visible conversation (all of it when shorter). */
+  const activeTail = (session: Session, count: number): PathNode[] => pathNodes(session, activeIds(session).slice(-count))
+
+  /** Root-to-node ancestry of a message (including the node, excluding the root), in one recursive query. */
   const lineage = (messageId: string): Message[] => {
-    const rows: MessageRow[] = []
-    let cursor = one<MessageRow>('select * from messages where id = ?', messageId)
-    while (cursor && cursor.role !== 'root') {
-      rows.unshift(cursor)
-      cursor = cursor.parent_id ? one<MessageRow>('select * from messages where id = ?', cursor.parent_id) : undefined
-    }
+    const rows = all<MessageRow & { n: number }>(
+      `with recursive up(id, parent_id, role, n) as (
+         select id, parent_id, role, 0 from messages where id = ?
+         union all
+         select m.id, m.parent_id, m.role, u.n + 1 from up u join messages m on m.id = u.parent_id
+         where u.role != 'root' and u.n < 1000000
+       )
+       select m.*, u.n from up u join messages m on m.id = u.id where u.role != 'root' order by u.n desc`,
+      messageId
+    )
     return toMessages(rows)
   }
 
@@ -694,7 +753,7 @@ export const makeDb = (file: string) => {
       }
     })
 
-  const jobs = makeJobsDb({ all, one, run, transaction, getSession, createSession, forkSession, deleteSession, activePath, insertMessage, getMessage })
+  const jobs = makeJobsDb({ all, one, run, transaction, getSession, createSession, forkSession, deleteSession, activePath, activeLeaf, activeIds, pathNodes, insertMessage, getMessage })
 
   return {
     ...jobs,
@@ -806,6 +865,8 @@ export const makeDb = (file: string) => {
     },
     insertMessage: (m: NewMessage) => transaction(() => insertMessage(m)),
     activePath,
+    activeLeaf,
+    activeTail,
     lineage,
     activate,
     /** Durable append of one complete line; returns the line's index. */
@@ -816,6 +877,8 @@ export const makeDb = (file: string) => {
         run('insert into message_lines (message_id, idx, text) values (?, ?, ?)', messageId, row.line_count - 1, text)
         return row.line_count - 1
       }),
+    /** How many lines a message has stored. */
+    lineCount: (messageId: string): number => one<{ line_count: number }>('select line_count from messages where id = ?', messageId)?.line_count ?? 0,
     setStatus: (messageId: string, status: MessageStatus, error: string | null = null, tailPartial = false) =>
       transaction(() => {
         if (status !== 'streaming') foldLines(messageId)
