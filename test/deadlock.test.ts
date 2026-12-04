@@ -483,3 +483,110 @@ describe('the browser panel', () => {
     expect(String(await outcome(rt.runPromise(b.screenshot())))).toContain('took longer than')
   })
 })
+
+describe('stress', () => {
+  test('many chats at once: sends, held turns, tool calls, stops and continues all end, and nothing is left streaming', async () => {
+    // Seeded, so a failure replays the same way.
+    let seed = Number(process.env.TOMO_STRESS_SEED ?? 7)
+    const rand = () => (seed = (seed * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff
+    const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
+    const SESSIONS = Number(process.env.TOMO_STRESS_SESSIONS ?? 6)
+    const OPS = Number(process.env.TOMO_STRESS_OPS ?? 40)
+    const t = chatSetup(async function* (turn) {
+      const r = rand()
+      yield* turn.text('working ')
+      if (r < 0.4) yield* turn.tool('mcp__busy__wait', { ms: Math.floor(rand() * 10) })
+      await turn.wait(sleep(Math.floor(rand() * 15)))
+      if (r > 0.85) {
+        yield* turn.apiError('overloaded_error', 'Overloaded')
+        return
+      }
+      yield* turn.text('done')
+      yield turn.result()
+    })
+    let tools = 0
+    const { tool } = await import('../src/main/agent/runtime')
+    const { z } = await import('zod')
+    const wait = tool(
+      'wait',
+      'Waits a little.',
+      { ms: z.number() },
+      async (a) => {
+        tools++
+        await sleep(a.ms)
+        return { content: [{ type: 'text' as const, text: 'waited' }] }
+      },
+      { annotations: { readOnlyHint: true } }
+    )
+    await t.run(Chat.use((c) => Effect.sync(() => c.provideTools(() => [() => ({ name: 'busy', instructions: '', server: createSdkMcpServer({ name: 'busy', version: '1', tools: [wait] }) })]))))
+    let ended = 0
+    await t.run(Chat.use((c) => Effect.sync(() => c.onReplyEnd(() => void ended++))))
+    const primary = await t.d((x) => x.primaryBot().id)
+    const sessions = await Promise.all(Array.from({ length: SESSIONS }, () => t.newSession()))
+
+    // A row that streams with no reply running behind it, for longer than a reply takes to start, is wedged.
+    const wedged = new Set<string>()
+    const seen = new Map<string, number>()
+    let watching = true
+    const watcher = (async () => {
+      while (watching) {
+        const running = new Set(await t.run(Chat.use((c) => Effect.sync(() => c.running().map((r) => r.messageId)))))
+        for (const s of sessions)
+          for (const id of await t.d((x) => x.streamingIds(s.id))) {
+            if (running.has(id)) seen.delete(id)
+            else if (!seen.has(id)) seen.set(id, Date.now())
+            else if (Date.now() - seen.get(id)! > 1500) wedged.add(id)
+          }
+        await sleep(20)
+      }
+    })()
+
+    const counts = { send: 0, queue: 0, stop: 0, continue: 0, refused: 0 }
+    const chat = <A, E>(f: (c: Chat['Service']) => Effect.Effect<A, E>) => t.run(Chat.use(f)).catch(() => void counts.refused++)
+    const t0 = Date.now()
+    await Promise.all(
+      sessions.map(async (s) => {
+        for (let i = 0; i < OPS; i++) {
+          const view = await t.run(Chat.use((c) => c.view(s.id)))
+          const last = view.path.at(-1)?.message ?? { id: s.rootId, role: 'system', status: 'complete' }
+          const r = rand()
+          if (r < 0.45) {
+            counts.send++
+            await chat((c) => c.send({ sessionId: s.id, parentId: last.id, text: `message ${i}`, attachmentIds: [] }))
+          } else if (r < 0.6) {
+            counts.queue++
+            await chat((c) => c.queue({ sessionId: s.id, text: `note ${i}`, from: primary }))
+          } else if (r < 0.7) {
+            counts.stop++
+            if (last.role === 'assistant') await chat((c) => c.stop(last.id))
+          } else if (r < 0.8 && last.role === 'assistant') {
+            // Stop and press Continue right away, twice: the window does this when a user double-clicks.
+            counts.stop++
+            counts.continue += 2
+            const go = () => chat((c) => c.continue({ sessionId: s.id, assistantId: last.id }))
+            await Promise.all([chat((c) => c.stop(last.id)), go(), sleep(1).then(go)])
+          } else if (last.role === 'assistant' && (last.status === 'error' || last.status === 'stopped')) {
+            counts.continue++
+            await chat((c) => c.continue({ sessionId: s.id, assistantId: last.id }))
+          }
+          await sleep(Math.floor(rand() * 8))
+        }
+      })
+    )
+    // A stopped reply leaves what was held for later (startup or the next reply drains it): drain now.
+    for (const s of sessions) {
+      await t.until(async () => (await t.d((x) => x.streamingIds(s.id))).length === 0, `${s.id} to stop streaming`, 10_000)
+      await chat((c) => c.drain(s.id))
+      await t.until(() => settled(t, s.id), `${s.id} to settle`, 10_000)
+    }
+    watching = false
+    await watcher
+    const replies = t.replies().length
+    console.log(`stress: ${SESSIONS} chats, ${SESSIONS * OPS} actions ${JSON.stringify(counts)}, ${replies} replies, ${tools} tool calls, ${ended} ended, ${Date.now() - t0} ms`)
+    expect([...wedged]).toEqual([])
+    expect(tools).toBeGreaterThan(0)
+    // Every reply that started ended (a reply-end fires once per run).
+    await t.until(() => ended >= replies, 'every reply to end')
+    expect(await t.run(Chat.use((c) => Effect.sync(() => c.running().length)))).toBe(0)
+  }, 60_000)
+})
