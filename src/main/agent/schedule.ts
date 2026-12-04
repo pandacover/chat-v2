@@ -10,7 +10,7 @@
 //
 // Nothing runs between runs: a due schedule is a turn in the bot's thread, as if someone had
 // written to it, and only that turn's reply spends tokens.
-import { createSdkMcpServer, tool } from '@anthropic-ai/claude-agent-sdk'
+import { createSdkMcpServer, tool } from './runtime'
 import { z } from 'zod'
 import { MAX_ACTIVE_PER_BOT, MIN_INTERVAL_MINUTES } from '@shared/schedules'
 import type { Step } from '@shared/steps'

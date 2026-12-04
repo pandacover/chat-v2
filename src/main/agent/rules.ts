@@ -6,7 +6,7 @@
 // Across bots (phase 3, workers): the primary hands its work to any worker without asking, and
 // the worker's own rules apply to what it does. When a worker asks another worker for something
 // beyond its own access, `exceeds` says so, and the primary asks the user before passing it on.
-import type { PermissionResult } from '@anthropic-ai/claude-agent-sdk'
+import type { PermissionResult } from './runtime'
 import { MODULES, RULE_IDS, RULE_ITEMS, type ModuleId, type RuleId, type Rules, type Verdict, ruleValue } from '@shared/rules'
 import type { Bot } from '@shared/types'
 import { isReadOnlyCommand } from '../computer/policy'

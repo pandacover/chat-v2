@@ -30,9 +30,9 @@ export const mcpToolsLayer = Layer.effectDiscard(
 )
 
 /**
- * Connects to a saved server as a reply would (through Claude Code, no model call), keeps how it
+ * Connects to a saved server as a reply would (through the agent runtime, no model call), keeps how it
  * went and the tools it lists, and returns that with every server. A stdio server that fails is
- * started once more on its own, for a few seconds, to say why: Claude Code says only "Connection closed".
+ * started once more on its own, for a few seconds, to say why: The agent runtime says only "Connection closed".
  */
 export const testServer = (id: string) =>
   Effect.gen(function* () {
@@ -44,7 +44,7 @@ export const testServer = (id: string) =>
     )
     let check: McpCheck
     let tools = null as ReturnType<typeof toolsFrom> | null
-    if (typeof statuses === 'string') check = { status: 'failed', error: `Claude Code couldn't check it: ${statuses}`, at: Date.now(), server: null }
+    if (typeof statuses === 'string') check = { status: 'failed', error: `Couldn't check it: ${statuses}`, at: Date.now(), server: null }
     else {
       const status = statuses.find((x) => x.name === s.name)
       const failed = !status || status.status === 'failed' || status.status === 'pending'

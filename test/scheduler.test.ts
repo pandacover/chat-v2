@@ -248,7 +248,7 @@ const setup = (dir?: string, start = at(2026, 12, 1, 12)) => {
   const fake = fakeQuery(script)
   const paths = AppPaths.layer(dir)
   const base = Layer.mergeAll(Db.layer(join(dir, 'chat.db')), SettingsStore.layer({ encrypt: (s) => s, decrypt: (s) => s }).pipe(Layer.provide(paths)), paths)
-  const agent = Agent.layer({ query: fake.query, configDir: join(dir, 'claude'), cwd: dir, clientApp: 'tomo/test' })
+  const agent = Agent.layer({ query: fake.query, sessionsDir: join(dir, 'sessions'), chatgptToken: async () => 'chatgpt-token', cwd: dir, clientApp: 'tomo/test' })
   const computer = ComputerUse.layer({ platform: null, overlay: noOverlay, remember: async () => {} })
   const providers = Layer.mergeAll(agent, Attachments.layer, computer).pipe(Layer.provideMerge(base))
   const events: string[] = []

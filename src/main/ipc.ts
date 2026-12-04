@@ -3,8 +3,8 @@ import * as os from 'node:os'
 import { join } from 'node:path'
 import { BrowserWindow, app, dialog, ipcMain, shell, systemPreferences } from 'electron'
 import { Cause, Effect, type ManagedRuntime } from 'effect'
-import type { AudioAnalysis, BotPatch, IpcResult, MemoryView, NewAttachmentInput, RecordReply, SessionPatch, SettingsPatch } from '@shared/types'
-import { isClaudeModel } from '@shared/models'
+import type { AudioAnalysis, BotPatch, IpcResult, MemoryView, NewAttachmentInput, RecordReply, SessionPatch, SettingsPatch, SettingsView } from '@shared/types'
+import { isOpenAIModel } from '@shared/models'
 import { cleanModules, cleanRules } from '@shared/rules'
 import { cleanAvatar } from '@shared/bots'
 import { FileError, errorMessage } from './errors'
@@ -21,6 +21,7 @@ import { isSensitive } from './memory'
 import { ElevenLabs } from './services/ElevenLabs'
 import { Jobs } from './services/Jobs'
 import { SettingsStore } from './services/SettingsStore'
+import { ChatGpt } from './services/ChatGpt'
 import { McpStore } from './services/McpStore'
 import { testServer } from './services/McpTools'
 import type { McpServerInput } from '@shared/mcp'
@@ -29,7 +30,7 @@ import { Reconciler } from './services/Reconciler'
 import { Team } from './services/Team'
 import { Scheduler } from './services/Scheduler'
 
-export type MainServices = Db | Chat | Jobs | Team | Scheduler | Attachments | SettingsStore | McpStore | Agent | ElevenLabs | Browser | ComputerUse | Usage | Reconciler
+export type MainServices = Db | ChatGpt | Chat | Jobs | Team | Scheduler | Attachments | SettingsStore | McpStore | Agent | ElevenLabs | Browser | ComputerUse | Usage | Reconciler
 
 const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const
 
@@ -39,7 +40,7 @@ const botPatch = (v: unknown): BotPatch => {
   return {
     ...(typeof p.name === 'string' && p.name.trim() ? { name: p.name.trim().slice(0, 40) } : {}),
     ...(typeof p.instructions === 'string' ? { instructions: p.instructions } : {}),
-    ...(typeof p.model === 'string' && isClaudeModel(p.model) ? { model: p.model } : {}),
+    ...(typeof p.model === 'string' && isOpenAIModel(p.model) ? { model: p.model } : {}),
     ...(EFFORTS.find((e) => e === p.effort) ? { effort: p.effort as BotPatch['effort'] } : {}),
     // The fox, the name's initial (on a tint), or a small picture.
     ...(cleanAvatar(p.avatar) !== undefined ? { avatar: cleanAvatar(p.avatar)! } : {}),
@@ -71,6 +72,9 @@ const mcpInput = (v: unknown): McpServerInput => {
   if (p.bots === 'all' || strs(p.bots)) input.bots = p.bots === 'all' ? 'all' : strs(p.bots)!
   return input
 }
+
+/** The settings view with who is signed in with ChatGPT, which the settings store doesn't keep. */
+const withAccount = (view: SettingsView) => ChatGpt.use((c) => Effect.sync((): SettingsView => ({ ...view, chatgpt: c.account() })))
 
 type Handler = (...args: any[]) => Effect.Effect<unknown, { readonly _tag: string; readonly message: string }, MainServices>
 
@@ -336,15 +340,28 @@ const handlers: Record<string, Handler> = {
       yield* Effect.promise(() => shell.openPath(store.file))
     }),
 
-  'settings:get': () => SettingsStore.use((s) => s.view),
+  'settings:get': () => SettingsStore.use((s) => s.view).pipe(Effect.flatMap(withAccount)),
   'settings:update': (patch: SettingsPatch) =>
     SettingsStore.use((s) => s.update(patch)).pipe(
+      Effect.flatMap(withAccount),
       Effect.tap((view) =>
         Effect.sync(() => {
           for (const win of BrowserWindow.getAllWindows()) pinWindow(win, view.settings.alwaysOnTop)
         })
       )
     ),
+  // Sign in with ChatGPT: opens the sign-in page in the browser and waits for it to come back.
+  'chatgpt:signIn': () =>
+    Effect.gen(function* () {
+      yield* (yield* ChatGpt).signIn
+      return yield* SettingsStore.use((s) => s.view).pipe(Effect.flatMap(withAccount))
+    }),
+  'chatgpt:cancel': () => ChatGpt.use((c) => Effect.sync(() => c.cancel())),
+  'chatgpt:signOut': () =>
+    Effect.gen(function* () {
+      yield* (yield* ChatGpt).signOut
+      return yield* SettingsStore.use((s) => s.view).pipe(Effect.flatMap(withAccount))
+    }),
   'settings:openConfigFile': () =>
     Effect.gen(function* () {
       const view = yield* (yield* SettingsStore).view

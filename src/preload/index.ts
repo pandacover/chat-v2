@@ -96,6 +96,11 @@ const api: Api = {
     update: (patch) => call('settings:update', patch),
     openConfigFile: () => call('settings:openConfigFile')
   },
+  chatgpt: {
+    signIn: () => call('chatgpt:signIn'),
+    cancel: () => call('chatgpt:cancel'),
+    signOut: () => call('chatgpt:signOut')
+  },
   stt: {
     microphone: () => call('stt:microphone'),
     transcribe: (audio, mime) => call('stt:transcribe', audio, mime)

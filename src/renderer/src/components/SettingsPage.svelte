@@ -20,7 +20,7 @@
   import { mascotUrl } from './Mascot.svelte'
 
   let form = $state<Settings>({ ...app.settings!.settings })
-  let keys = $state({ anthropicKey: '', elevenLabsKey: '' })
+  let keys = $state({ openaiKey: '', elevenLabsKey: '' })
   let status = $state<'idle' | 'saving' | 'saved'>('idle')
   let scroller: HTMLDivElement | undefined = $state()
   /** The page has scrolled under Close: the button gets a glass backing so it reads over what passes. */
@@ -42,7 +42,7 @@
   ]
   const asked = takeSettingsTab()
   let tab = $state<Tab>(
-    tabs.find((t) => t.id === asked)?.id ?? (meter.takeTab() ? 'usage' : app.settings!.settings.auth === 'apiKey' && !app.settings!.hasAnthropicKey ? 'account' : 'bots')
+    tabs.find((t) => t.id === asked)?.id ?? (meter.takeTab() ? 'usage' : (app.settings!.settings.auth === 'apiKey' ? !app.settings!.hasOpenAIKey : !app.settings!.chatgpt) ? 'account' : 'bots')
   )
   const show = (id: Tab) => {
     tab = id
@@ -81,10 +81,10 @@
     }
   })
 
-  type KeyId = 'anthropicKey' | 'elevenLabsKey'
+  type KeyId = 'openaiKey' | 'elevenLabsKey'
   const keyRows = $derived([
     ...(form.auth === 'apiKey'
-      ? [{ id: 'anthropicKey' as const, label: 'Anthropic', has: app.settings!.hasAnthropicKey, link: 'https://console.anthropic.com/settings/keys', hint: 'sk-ant-…', use: 'Chat replies, titles and memory.' }]
+      ? [{ id: 'openaiKey' as const, label: 'OpenAI', has: app.settings!.hasOpenAIKey, link: 'https://platform.openai.com/api-keys', hint: 'sk-…', use: 'Chat replies, titles and memory.' }]
       : []),
     { id: 'elevenLabsKey' as const, label: 'ElevenLabs', has: app.settings!.hasElevenLabsKey, link: 'https://elevenlabs.io/app/settings/api-keys', hint: 'Paste your key', use: 'Voice input and video transcripts.' }
   ])
@@ -96,7 +96,26 @@
     if (!view) return
     app.settings = view
     keys[id] = ''
-    app.toast(`${id === 'anthropicKey' ? 'Anthropic' : 'ElevenLabs'} key saved`, 'info')
+    app.toast(`${id === 'openaiKey' ? 'OpenAI' : 'ElevenLabs'} key saved`, 'info')
+  }
+
+  // Sign in with ChatGPT: the browser opens OpenAI's page; the call ends once the user is back.
+  let signingIn = $state(false)
+  const signIn = async () => {
+    signingIn = true
+    try {
+      const view = await app.attempt(() => window.api.chatgpt.signIn())
+      if (view) {
+        app.settings = view
+        app.toast('Signed in with ChatGPT', 'info')
+      }
+    } finally {
+      signingIn = false
+    }
+  }
+  const signOut = async () => {
+    const view = await app.attempt(() => window.api.chatgpt.signOut())
+    if (view) app.settings = view
   }
 
   const clearKey = async (id: KeyId) => {
@@ -237,7 +256,7 @@
     'h-8 w-[200px] shrink-0 rounded-[10px] bg-card px-3 text-[13px] font-medium shadow-[inset_0_0_0_1px_var(--line)] outline-none transition-shadow placeholder:text-fg-4 placeholder:font-normal focus:shadow-[inset_0_0_0_1px_var(--line-2)]'
 
   const auths = [
-    { id: 'login', label: 'Claude sign-in', hint: '' },
+    { id: 'login', label: 'ChatGPT', hint: '' },
     { id: 'apiKey', label: 'API key', hint: '' }
   ]
   const themes = [
@@ -381,22 +400,46 @@
       {#if tab === 'account'}
         <section id="settings-account">
           <h3 class="mt-1.5 mb-1 font-display text-[22px] leading-[1.2] font-normal tracking-[-0.02em]">Account</h3>
-          <p class="mb-5 max-w-[60ch] text-fg-3">Replies run on Claude Code, which comes with the app. It needs your Claude sign-in or an Anthropic API key.</p>
+          <p class="mb-5 max-w-[60ch] text-fg-3">Replies run on OpenAI's models. Sign in with ChatGPT to use your plan, or use an OpenAI API key.</p>
           <div class="group-card">
             <div class="srow">
               <div class="l">
                 <b>Sign in with</b>
                 <span>
                   {#if form.auth === 'login'}
-                    The account you signed in to Claude Code with, and its plan's usage. To sign in, run <code class="font-mono text-fg-2">claude</code> in a terminal and type
-                    <code class="font-mono text-fg-2">/login</code>.
+                    Replies use your ChatGPT plan. ChatGPT Settings › Usage shows how much is left.
                   {:else}
-                    Billed to your Anthropic Console account. The ANTHROPIC_API_KEY environment variable also works.
+                    Billed to your OpenAI Platform account. The OPENAI_API_KEY environment variable also works.
                   {/if}
                 </span>
               </div>
               {@render segmented(auths, form.auth, (v) => (form.auth = v as Settings['auth']))}
             </div>
+            {#if form.auth === 'login'}
+              <div class="srow" data-chatgpt>
+                <div class="l">
+                  <b>ChatGPT</b>
+                  <span>
+                    {#if app.settings?.chatgpt}
+                      Signed in{app.settings.chatgpt.email ? ` as ${app.settings.chatgpt.email}` : ''}{app.settings.chatgpt.plan ? ` (${app.settings.chatgpt.plan})` : ''}.
+                    {:else if signingIn}
+                      Finish signing in in your browser.
+                    {:else}
+                      Not signed in.
+                    {/if}
+                  </span>
+                </div>
+                <div class="flex shrink-0 items-center gap-2">
+                  {#if app.settings?.chatgpt}
+                    <button class="btn quiet hover:!text-danger" onclick={signOut}>Sign out</button>
+                  {:else if signingIn}
+                    <button class="btn quiet" onclick={() => void window.api.chatgpt.cancel()}>Cancel</button>
+                  {:else}
+                    <button class="btn solid" onclick={signIn}>Continue with ChatGPT</button>
+                  {/if}
+                </div>
+              </div>
+            {/if}
           </div>
 
           <div class="mono-label mx-0.5 mt-[22px] mb-1">API keys</div>
@@ -457,7 +500,7 @@
           <p class="mb-5 text-fg-3">The small model and what replies can make. Each bot's own model is in Bots, and each job can pick its own in the composer.</p>
           <div class="group-card">
             <div class="srow">
-              <div class="l"><b>Small model</b><span>Keeps each job's one-line summary up to date. Haiku is enough, at a fraction of a cent a call. With none, jobs keep no summary.</span></div>
+              <div class="l"><b>Small model</b><span>Keeps each job's one-line summary up to date. Luna is enough, at a fraction of a cent a call. With none, jobs keep no summary.</span></div>
               <div class="w-[200px] shrink-0"><ModelPicker block value={form.titleModel} onchange={(id) => (form.titleModel = id)} noneLabel="None" /></div>
             </div>
             <div class="srow">

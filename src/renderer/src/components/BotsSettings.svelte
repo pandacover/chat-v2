@@ -242,7 +242,7 @@
         <b>Thinking</b>
         <span>
           {efforts.find((e) => e.id === draft.effort)?.hint} Models that don't think ignore this.
-          {#if computerOn}With Computer on, replies think at most Medium (Low on Sonnet and Haiku), so clicks stay quick.{/if}
+          {#if computerOn}With Computer on, replies think at most Medium (Low on Sol and Luna), so clicks stay quick.{/if}
         </span>
       </div>
       <div class="seg self-start" role="radiogroup" aria-label="Thinking">

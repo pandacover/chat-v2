@@ -1,9 +1,9 @@
-// The video tools: how a bot sees and hears a video, which no Claude model takes whole. frames
+// The video tools: how a bot sees and hears a video, which no model takes whole. frames
 // gives stills (evenly spread, over a stretch, or at given moments); transcript gives what is said,
 // with times and speakers, from ElevenLabs Scribe, kept once made. A video is an attachment (by
 // its id, or its name in this chat) or a file on the computer (by its path, under the bot's rule
 // for reading files). services/Videos.ts does the work behind them.
-import { createSdkMcpServer, tool } from '@anthropic-ai/claude-agent-sdk'
+import { createSdkMcpServer, tool } from './runtime'
 import { z } from 'zod'
 import type { Step } from '@shared/steps'
 import type { VideoInfo } from '@shared/types'

@@ -92,7 +92,7 @@ const setup = (
   const fake = fakeQuery(script)
   const paths = AppPaths.layer(dir)
   const base = Layer.mergeAll(Db.layer(join(dir, 'chat.db')), SettingsStore.layer({ encrypt: (s) => s, decrypt: (s) => s }).pipe(Layer.provide(paths)), paths)
-  const agent = Agent.layer({ query: fake.query, configDir: join(dir, 'claude'), cwd: dir, clientApp: 'tomo/test' })
+  const agent = Agent.layer({ query: fake.query, sessionsDir: join(dir, 'sessions'), chatgptToken: async () => 'chatgpt-token', cwd: dir, clientApp: 'tomo/test' })
   const facts: string[] = []
   const computerUse = ComputerUse.layer({ ...computer, remember: async (fact) => void facts.push(fact) })
   const providers = Layer.mergeAll(agent, Attachments.layer, computerUse).pipe(Layer.provideMerge(base))
@@ -131,8 +131,8 @@ const settle = async (ok: () => boolean) => {
 
 describe('replies', () => {
   test('stream line by line, persist, and run on one query set up for the chat', async () => {
-    const leaked = process.env.ANTHROPIC_API_KEY
-    process.env.ANTHROPIC_API_KEY = 'sk-ant-from-the-shell'
+    const leaked = process.env.OPENAI_API_KEY
+    process.env.OPENAI_API_KEY = 'sk-from-the-shell'
     try {
       const t = setup(async function* (t) {
         yield* t.text('Hel', 'lo\nwor', 'ld\n', 'end')
@@ -153,21 +153,20 @@ describe('replies', () => {
         content: 'Hello\nworld\nend',
         status: 'complete',
         lineCount: 3,
-        model: 'claude-sonnet-5-5',
+        model: 'gpt-6.2-sol',
         usage: { promptTokens: 130, completionTokens: 5, totalTokens: 135, cachedTokens: 100, cacheWriteTokens: 20, reasoningTokens: 2, cost: 0.002, requests: 1 }
       })
 
       const call = t.calls[0]!
       expect(call.prompt).toEqual([{ type: 'text', text: 'Say hello' }])
       expect(call.options).toMatchObject({
-        model: 'claude-sonnet-5-5',
+        model: 'gpt-6.2-sol',
         effort: 'medium',
         tools: [],
         mcpServers: {},
-        settingSources: [],
-        strictMcpConfig: true,
         includePartialMessages: true,
-        title: 'Tomo',
+        clientApp: 'tomo/test',
+        sessionsDir: join(t.dir, 'sessions'),
         cwd: t.dir
       })
       expect(call.options.resume).toBeUndefined()
@@ -177,21 +176,15 @@ describe('replies', () => {
       expect(system).toContain(WRITING_GUIDELINES)
       expect(system).toContain(HISTORY_NOTE)
       expect(system).not.toContain(BROWSER_INSTRUCTIONS)
-      // A Claude sign-in: no key from the shell reaches Claude Code, and its sessions stay in the app's folder.
-      expect(call.options.env).toMatchObject({
-        CLAUDE_CONFIG_DIR: join(t.dir, 'claude'),
-        ENABLE_TOOL_SEARCH: 'true',
-        ENABLE_CLAUDEAI_MCP_SERVERS: 'false',
-        CLAUDE_AGENT_SDK_CLIENT_APP: 'tomo/test'
-      })
-      expect(call.options.env!.ANTHROPIC_API_KEY).toBeUndefined()
-      expect(typeof call.options.env!.CLAUDE_SECURESTORAGE_CONFIG_DIR).toBe('string')
+      // A ChatGPT sign-in: replies are signed with its token, never with a key from the shell.
+      expect(call.options.credentials?.kind).toBe('chatgpt')
+      expect(call.options.credentials?.kind === 'chatgpt' && (await call.options.credentials.token())).toBe('chatgpt-token')
 
       expect(await t.run(Chat.use((c) => c.linesSince(view.path[1]!.message.id, 1)))).toEqual({ lines: ['world', 'end'], status: 'complete' })
       await t.runtime.dispose()
     } finally {
-      if (leaked === undefined) delete process.env.ANTHROPIC_API_KEY
-      else process.env.ANTHROPIC_API_KEY = leaked
+      if (leaked === undefined) delete process.env.OPENAI_API_KEY
+      else process.env.OPENAI_API_KEY = leaked
     }
   })
 
@@ -208,38 +201,38 @@ describe('replies', () => {
     await t.runtime.dispose()
   })
 
-  test('with an API key chosen, Claude Code gets the key; without one, the reply says where to add it', async () => {
+  test('with an API key chosen, replies are signed with the key; without one, the reply says where to add it', async () => {
     const t = setup(reply, { titleModel: '', memoryModel: '', auth: 'apiKey' })
-    const before = process.env.ANTHROPIC_API_KEY
-    delete process.env.ANTHROPIC_API_KEY
+    const before = process.env.OPENAI_API_KEY
+    delete process.env.OPENAI_API_KEY
     try {
       const s = await t.run(newSession)
       await t.run(sendTo(s, s.rootId, 'Hi'))
       await t.waitForDone(1)
       const failed = (await t.run(Chat.use((c) => c.view(s.id)))).path[1]!.message
-      expect(failed).toMatchObject({ status: 'error', error: 'Add your Anthropic API key in Settings (or set ANTHROPIC_API_KEY).' })
+      expect(failed).toMatchObject({ status: 'error', error: 'Add your OpenAI API key in Settings (or set OPENAI_API_KEY).' })
       expect(t.calls).toHaveLength(0)
 
-      await t.run(SettingsStore.use((st) => st.update({ anthropicKey: 'sk-ant-123' })))
+      await t.run(SettingsStore.use((st) => st.update({ openaiKey: 'sk-123' })))
       await t.run(Chat.use((c) => c.regenerate({ sessionId: s.id, assistantId: failed.id })))
       await t.waitForDone(2)
-      expect(t.calls[0]!.options.env!.ANTHROPIC_API_KEY).toBe('sk-ant-123')
+      expect(t.calls[0]!.options.credentials).toEqual({ kind: 'apiKey', key: 'sk-123' })
       await t.runtime.dispose()
     } finally {
-      if (before !== undefined) process.env.ANTHROPIC_API_KEY = before
+      if (before !== undefined) process.env.OPENAI_API_KEY = before
     }
   })
 
-  test('errors Claude Code reports show in the chat in plain words', async () => {
+  test('errors the agent runtime reports show in the chat in plain words', async () => {
     const kinds = [
       ['authentication_failed', 'Not logged in · Please run /login'],
       ['rate_limit', "You've hit your limit · resets 5pm"],
       ['billing_error', 'Credit balance is too low'],
-      // The SDK can also throw, with no assistant message saying what kind of error it was.
-      ['thrown', 'Claude Code returned an error result: Invalid API key · Fix external API key'],
-      // An API 500 after Claude Code's own retries: said as Anthropic's, not the task's, without the JSON.
+      // The runtime can also throw, with no assistant message saying what kind of error it was.
+      ['thrown', 'Invalid API key · Fix external API key'],
+      // An API 500 after the runtime's own retries: said as OpenAI's, not the task's, without the JSON.
       ['server_error', 'API Error: 500 {"type":"error","error":{"type":"api_error","message":"Internal server error"},"request_id":"req_011abc"}'],
-      // The same with no kind, as Claude Code can send it.
+      // The same with no kind.
       ['unknown', 'API Error: 502 {"type":"error","error":{"type":"api_error","message":"Bad gateway"}}']
     ]
     let n = 0
@@ -261,12 +254,12 @@ describe('replies', () => {
     await t.waitForDone(kinds.length)
     const errors = t.events.flatMap((e) => (e.type === 'done' ? [e.error] : []))
     expect(errors).toEqual([
-      "Claude Code isn't signed in. Run `claude` in a terminal and sign in with /login, or use an Anthropic API key in Settings. (Not logged in · Please run /login)",
+      'Your ChatGPT sign-in has ended. Sign in with ChatGPT again in Settings, or use an OpenAI API key. (Not logged in · Please run /login)',
       "You've reached a usage or rate limit. (You've hit your limit · resets 5pm)",
-      'Your Anthropic account has a billing problem or no credit left. (Credit balance is too low)',
-      "Claude Code isn't signed in. Run `claude` in a terminal and sign in with /login, or use an Anthropic API key in Settings. (Invalid API key · Fix external API key)",
-      "Claude's API had a server error (500), still failing after 10 retries. That's on Anthropic's side, not a problem with the task or a tool; the work so far is kept, so Continue in a minute. (500: Internal server error)",
-      "Claude's API had a server error (502). That's on Anthropic's side, not a problem with the task or a tool; the work so far is kept, so Continue in a minute. (502: Bad gateway)"
+      'Your OpenAI account has a billing problem or no credit left. (Credit balance is too low)',
+      'Your ChatGPT sign-in has ended. Sign in with ChatGPT again in Settings, or use an OpenAI API key. (Invalid API key · Fix external API key)',
+      "OpenAI's API had a server error (500), still failing after 10 retries. That's on OpenAI's side, not a problem with the task or a tool; the work so far is kept, so Continue in a minute. (500: Internal server error)",
+      "OpenAI's API had a server error (502). That's on OpenAI's side, not a problem with the task or a tool; the work so far is kept, so Continue in a minute. (502: Bad gateway)"
     ])
     // What streamed before the error is kept.
     expect((await t.run(Chat.use((c) => c.view(s.id)))).path[1]!.message).toMatchObject({ status: 'error', content: 'Partial ' })
@@ -296,7 +289,7 @@ describe('replies', () => {
     const { job, thread: s } = await t.run(
       Db.use((db) =>
         db.use((d) => {
-          d.updateBot(d.primaryBot().id, { model: 'claude-opus-5-5', instructions: 'Call me Sam.' })
+          d.updateBot(d.primaryBot().id, { model: 'gpt-6.2-astra', instructions: 'Call me Sam.' })
           return d.createJob({ title: 'Read the report', botId: d.primaryBot().id })
         })
       )
@@ -324,7 +317,7 @@ describe('replies', () => {
     const judged = t.calls.filter(isAsk)
     expect(judged).toHaveLength(2)
     // The primary judges, as itself, on Sonnet rather than its Opus.
-    expect(judged[0]!.options.model).toBe('claude-sonnet-5-5')
+    expect(judged[0]!.options.model).toBe('gpt-6.2-sol')
     expect(systemOf(judged[0]!)).toContain("You are Tomo, the user's primary assistant")
     expect(systemOf(judged[0]!)).toContain('<instructions>\nCall me Sam.\n</instructions>')
     expect(promptText(judged[0]!)).toContain('<job>\nTitle: Read the report')
@@ -360,7 +353,7 @@ describe('replies', () => {
     const judged = t.calls.filter(isAsk)
     // At 30, then 10 later (progressing, but not clearly).
     expect(judged).toHaveLength(2)
-    expect(judged[0]!.options.model).toBe('claude-haiku-5-5')
+    expect(judged[0]!.options.model).toBe('gpt-6-luna')
     expect(systemOf(judged[0]!)).toContain('You check on an AI assistant')
     expect(promptText(judged[1]!)).toContain('- At step 30: done: Read pages')
     await t.runtime.dispose()
@@ -453,7 +446,7 @@ describe('history', () => {
     await t.runtime.dispose()
   })
 
-  test('with no session to resume (a chat from before Claude, a missing file), the earlier turns go as a transcript', async () => {
+  test('with no session to resume (a chat from before OpenAI, a missing file), the earlier turns go as a transcript', async () => {
     const t = setup(ledger())
     const s = await t.run(newSession)
     // A chat from the OpenRouter days: its replies never ran in Claude Code.
@@ -470,7 +463,7 @@ describe('history', () => {
     const view = await t.run(sendTo(s, old.id, 'Thanks'))
     await t.waitForDone(1)
     expect(t.calls[0]!.options.resume).toBeUndefined()
-    expect(t.calls[0]!.options.model).toBe('claude-sonnet-5-5')
+    expect(t.calls[0]!.options.model).toBe('gpt-6.2-sol')
     expect(promptText(t.calls[0]!)).toBe('<user>\nFind a camera guide\n</user>\n---\n<assistant>\n[Used the browser: Searched “camera”]\nHere is one.\n</assistant>\n---\nThanks')
 
     // The next turn resumes the session that one started.
@@ -481,7 +474,7 @@ describe('history', () => {
     expect(t.calls[1]!.prompt).toEqual([{ type: 'text', text: 'And another' }])
 
     // Its file gone (the data folder was cleared), the next turn starts over with the transcript.
-    rmSync(join(t.dir, 'claude'), { recursive: true, force: true })
+    rmSync(join(t.dir, 'sessions'), { recursive: true, force: true })
     const latest = await t.run(Chat.use((c) => c.view(s.id)))
     await t.run(sendTo(s, latest.path.at(-1)!.message.id, 'Last one'))
     await t.waitForDone(3)
@@ -598,7 +591,7 @@ describe('titles', () => {
         else yield* t.text('Hello!')
         yield t.result()
       },
-      { titleModel: 'claude-haiku-5-5', memoryModel: '' }
+      { titleModel: 'gpt-6-luna', memoryModel: '' }
     )
     const s = await t.run(newSession)
     await t.run(sendTo(s, s.rootId, 'Say hello'))
@@ -606,7 +599,7 @@ describe('titles', () => {
     await settle(() => t.events.some((e) => e.type === 'title'))
     expect(t.events.find((e) => e.type === 'title')).toEqual({ type: 'title', sessionId: s.id, title: 'Greeting the assistant' })
     const ask = t.calls.find(isAsk)!
-    expect(ask.options).toMatchObject({ model: 'claude-haiku-5-5', tools: [], maxTurns: 1, persistSession: false, thinking: { type: 'disabled' }, effort: 'low' })
+    expect(ask.options).toMatchObject({ model: 'gpt-6-luna', tools: [], maxTurns: 1, persistSession: false, thinking: { type: 'disabled' }, effort: 'low' })
     expect(ask.options.mcpServers).toBeUndefined()
     expect(promptText(ask)).toBe('<message>\nSay hello\n</message>')
 
@@ -630,7 +623,7 @@ describe('titles', () => {
         } else yield* t.text('ok')
         yield t.result()
       },
-      { titleModel: 'claude-haiku-5-5', memoryModel: '' }
+      { titleModel: 'gpt-6-luna', memoryModel: '' }
     )
     const s = await t.run(newSession)
     const sent = await t.run(sendTo(s, s.rootId, 'Plan my week'))
@@ -651,7 +644,7 @@ describe('titles', () => {
         yield* t.text(isAsk(t.call) ? 'Generated title' : 'ok')
         yield t.result()
       },
-      { titleModel: 'claude-haiku-5-5', memoryModel: '' }
+      { titleModel: 'gpt-6-luna', memoryModel: '' }
     )
     const s = await t.run(newSession)
     const first = await t.run(sendTo(s, s.rootId, 'Plan my week'))
@@ -684,7 +677,7 @@ describe('memory', () => {
         yield* t.text(prompt.includes('Lisbon') ? '```json\n{"add": ["Lives in Lisbon"]}\n```' : '{}')
         yield t.result()
       },
-      { titleModel: '', memoryModel: 'claude-haiku-5-5' }
+      { titleModel: '', memoryModel: 'gpt-6-luna' }
     )
     const s = await t.run(newSession)
     await t.run(sendTo(s, s.rootId, 'I live in Lisbon, by the way.'))
@@ -692,7 +685,7 @@ describe('memory', () => {
     await settle(() => t.events.some((e) => e.type === 'memory'))
     expect(t.events.find((e) => e.type === 'memory')).toEqual({ type: 'memory', sessionId: s.id, added: ['Lives in Lisbon.'], removed: [] })
     const ask = t.calls.find(isAsk)!
-    expect(ask.options.model).toBe('claude-haiku-5-5')
+    expect(ask.options.model).toBe('gpt-6-luna')
     expect(systemOf(ask)).toContain('You keep a short profile of the user')
 
     const later = await t.run(newSession)
@@ -719,7 +712,7 @@ describe('memory', () => {
         yield* t.text('I could not find anything.')
         yield t.result()
       },
-      { titleModel: '', memoryModel: 'claude-haiku-5-5' }
+      { titleModel: '', memoryModel: 'gpt-6-luna' }
     )
     const s = await t.run(newSession)
     const lastRun = () => t.run(Chat.use((c) => c.lastMemoryRun))
@@ -740,7 +733,7 @@ describe('memory', () => {
         yield* t.text(isAsk(t.call) ? '{}' : 'ok')
         yield t.result()
       },
-      { titleModel: '', memoryModel: 'claude-haiku-5-5' }
+      { titleModel: '', memoryModel: 'gpt-6-luna' }
     )
     const lesson = (body: string) =>
       t.run(
@@ -819,7 +812,6 @@ describe('browser', () => {
     expect(Object.keys(call.options.mcpServers!)).toEqual(['browser'])
     expect(call.options.mcpServers!.browser).toMatchObject({ type: 'sdk', name: 'browser' })
     expect(systemOf(call)).toContain(BROWSER_INSTRUCTIONS)
-    expect(call.options.env!.ENABLE_TOOL_SEARCH).toBe('true')
 
     expect(permissions).toEqual(['allow', 'allow', 'allow', 'deny'])
     expect(results[0]).toContain('Results for "camera settings"')
@@ -918,7 +910,6 @@ describe('computer use', () => {
     expect(call.options.effort).toBe('low')
     expect(call.options.tools).toEqual(['ToolSearch', 'Read', 'Glob', 'Grep', 'WebSearch', 'Bash'])
     expect(Object.keys(call.options.mcpServers ?? {})).toEqual(['computer'])
-    expect(call.options.env?.ENABLE_TOOL_SEARCH).toBe('true')
     expect(systemOf(call)).toContain('# Computer use')
     expect(systemOf(call)).not.toContain(BROWSER_AND_COMPUTER_NOTE)
     // 1024x576 of a 2048x1152 screen: the click lands at twice the pixels.

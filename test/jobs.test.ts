@@ -137,10 +137,10 @@ describe('the migration to bots and jobs', () => {
 
   test('the primary takes its instructions, model and effort from Settings once', () => {
     const db = makeDb(join(tempDir(), 'chat.db'))
-    expect(db.seedPrimary({ systemPrompt: 'Be brief.', defaultModel: 'claude-opus-5-5', effort: 'high' })).toBe(true)
-    expect(db.primaryBot()).toMatchObject({ instructions: 'Be brief.', model: 'claude-opus-5-5', effort: 'high' })
+    expect(db.seedPrimary({ systemPrompt: 'Be brief.', defaultModel: 'gpt-6.2-astra', effort: 'high' })).toBe(true)
+    expect(db.primaryBot()).toMatchObject({ instructions: 'Be brief.', model: 'gpt-6.2-astra', effort: 'high' })
     db.updateBot('tomo', { instructions: 'Be kind.' })
-    expect(db.seedPrimary({ systemPrompt: 'Be brief.', defaultModel: 'claude-opus-5-5', effort: 'high' })).toBe(false)
+    expect(db.seedPrimary({ systemPrompt: 'Be brief.', defaultModel: 'gpt-6.2-astra', effort: 'high' })).toBe(false)
     expect(db.primaryBot().instructions).toBe('Be kind.')
     db.close()
   })
@@ -351,14 +351,14 @@ const script: Script = async function* (t) {
   yield t.result()
 }
 
-const setup = (config: Record<string, unknown> = { titleModel: 'claude-haiku-5-5', memoryModel: '', systemPrompt: 'Be a fox.' }, platform: ReturnType<typeof fakePlatform> | null = null) => {
+const setup = (config: Record<string, unknown> = { titleModel: 'gpt-6-luna', memoryModel: '', systemPrompt: 'Be a fox.' }, platform: ReturnType<typeof fakePlatform> | null = null) => {
   const dir = tempDir()
   writeFileSync(join(dir, 'config.json'), JSON.stringify(config))
   const events: StreamEvent[] = []
   const fake = fakeQuery(script)
   const paths = AppPaths.layer(dir)
   const base = Layer.mergeAll(Db.layer(join(dir, 'chat.db')), SettingsStore.layer({ encrypt: (s) => s, decrypt: (s) => s }).pipe(Layer.provide(paths)), paths)
-  const agent = Agent.layer({ query: fake.query, configDir: join(dir, 'claude'), cwd: dir, clientApp: 'tomo/test' })
+  const agent = Agent.layer({ query: fake.query, sessionsDir: join(dir, 'sessions'), chatgptToken: async () => 'chatgpt-token', cwd: dir, clientApp: 'tomo/test' })
   const computer = ComputerUse.layer(platform ? { platform: platform.p, overlay: fakeOverlay().port, remember: async () => {} } : { platform: null, overlay: noOverlay, remember: async () => {} })
   const providers = Layer.mergeAll(agent, Attachments.layer, computer).pipe(Layer.provideMerge(base))
   const broadcaster = Layer.succeed(Broadcaster, Broadcaster.of({ send: (e) => void events.push(e) }))
@@ -701,7 +701,7 @@ describe('talking to the primary bot', () => {
 
 describe('jobs and memory', () => {
   test("a job's replies keep its notes and recall them; a finished job is archived, a deleted one forgotten", async () => {
-    const t = setup({ titleModel: 'claude-haiku-5-5', memoryModel: 'claude-haiku-5-5', systemPrompt: 'Be a fox.' })
+    const t = setup({ titleModel: 'gpt-6-luna', memoryModel: 'gpt-6-luna', systemPrompt: 'Be a fox.' })
     let job = (await t.d((x) => x.createJob({ title: 'Fix the garden gate', botId: 'tomo' }))).job
     await t.run(sayIn(job.threadId!, 'Fix the garden gate'))
     await t.settle(() => t.doneCount() >= 1)
@@ -741,7 +741,7 @@ describe('jobs and memory', () => {
   })
 
   test('a finished job with no summary yet gets one from the small model for the archive', async () => {
-    const t = setup({ titleModel: 'claude-haiku-5-5', memoryModel: 'claude-haiku-5-5', systemPrompt: 'Be a fox.' })
+    const t = setup({ titleModel: 'gpt-6-luna', memoryModel: 'gpt-6-luna', systemPrompt: 'Be a fox.' })
     const { job } = await t.d((x) => x.createJob({ title: 'Paint the fence', botId: 'tomo' }))
     await t.run(sayIn(job.threadId!, 'Paint the fence'))
     await t.settle(() => t.doneCount() >= 1)
@@ -1020,7 +1020,7 @@ describe('Tomo’s chat starting afresh by itself', () => {
 
   test('the stretch a boundary ends is filed in memory, where recall finds it; nothing while memory is off', async () => {
     limits(300, 100)
-    const t = setup({ titleModel: 'claude-haiku-5-5', memoryModel: 'claude-haiku-5-5', systemPrompt: 'Be a fox.' })
+    const t = setup({ titleModel: 'gpt-6-luna', memoryModel: 'gpt-6-luna', systemPrompt: 'Be a fox.' })
     await chatted(t, 'My locksmith is called Zebulon')
     await sleep(450)
     await chatted(t, 'Hi again')
@@ -1043,7 +1043,7 @@ describe('Tomo’s chat starting afresh by itself', () => {
     expect(await t.d((x) => x.recall('zebulon', { botId: 'someone-else' }))).toEqual([])
     await t.runtime.dispose()
 
-    const off = setup({ titleModel: 'claude-haiku-5-5', memoryModel: '', systemPrompt: 'Be a fox.' })
+    const off = setup({ titleModel: 'gpt-6-luna', memoryModel: '', systemPrompt: 'Be a fox.' })
     await chatted(off, 'My locksmith is called Zebulon')
     await sleep(450)
     await chatted(off, 'Hi again')

@@ -1,7 +1,7 @@
 // The built-in browser as a tool set: an in-process MCP server whose tools drive the Browser
 // service. Every tool is deferred behind ToolSearch, so each has a description and a search hint
 // that a search for what the user asked ("look this up", "fill in the form") finds.
-import { createSdkMcpServer, tool } from '@anthropic-ai/claude-agent-sdk'
+import { createSdkMcpServer, tool } from './runtime'
 import { Effect } from 'effect'
 import { z } from 'zod'
 import type { Step } from '@shared/steps'

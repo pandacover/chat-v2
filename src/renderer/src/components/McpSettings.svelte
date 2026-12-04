@@ -353,7 +353,7 @@
       <div class="srow !block">
         <div class="l">
           <b>Paste a server's JSON</b>
-          <span>As its instructions give it for Claude Desktop, Claude Code or VS Code: <code class="font-mono text-fg-2">{'{"mcpServers": {…}}'}</code>, or one server's own.</span>
+          <span>As its instructions give it for an MCP client such as VS Code: <code class="font-mono text-fg-2">{'{"mcpServers": {…}}'}</code>, or one server's own.</span>
         </div>
         <textarea
           bind:value={importText}

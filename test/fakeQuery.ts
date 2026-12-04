@@ -2,7 +2,7 @@
 // would, and calls the tool sets' tools for real, through MCP and canUseTool as Claude Code does.
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import type { McpSdkServerConfigWithInstance, McpServerStatus, Options, PermissionResult, SDKMessage, SDKUserMessage } from '@anthropic-ai/claude-agent-sdk'
+import type { McpSdkServerConfigWithInstance, McpServerStatus, Options, PermissionResult, SDKMessage, SDKUserMessage } from '../src/main/agent/runtime'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
 import type { QueryFn } from '../src/main/agent/driver'
@@ -70,7 +70,7 @@ export const fakeQuery = (script: Script, fakeOptions: FakeOptions = {}) => {
     if (!fakeOptions.usage) return q
     const usage = fakeOptions.usage
     return Object.assign(q, {
-      usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET: async () => {
+      accountUsage: async () => {
         usageReads.push(options)
         return usage()
       },
@@ -89,11 +89,11 @@ export const fakeQuery = (script: Script, fakeOptions: FakeOptions = {}) => {
       const session = options.resume && !options.forkSession ? options.resume : options.sessionId!
       const call: Call = { prompt, options, session }
       calls.push(call)
-      // Claude Code writes the session where CLAUDE_CONFIG_DIR says.
-      const configDir = options.env?.CLAUDE_CONFIG_DIR
-      if (configDir && options.persistSession !== false) {
-        mkdirSync(join(configDir, 'projects', 'C--test'), { recursive: true })
-        writeFileSync(join(configDir, 'projects', 'C--test', `${session}.jsonl`), '{}\n')
+      // The runtime writes the session to `${sessionsDir}/<id>.jsonl`.
+      const dir = options.sessionsDir
+      if (dir && options.persistSession !== false) {
+        mkdirSync(dir, { recursive: true })
+        writeFileSync(join(dir, `${session}.jsonl`), '{}\n')
       }
       const signal = options.abortController?.signal
       const base = { session_id: session, parent_tool_use_id: null }

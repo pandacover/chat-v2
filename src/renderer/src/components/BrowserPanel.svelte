@@ -433,7 +433,7 @@
         class="min-w-0 flex-1 bg-transparent font-label text-[12.5px] text-fg-2 outline-none placeholder:text-fg-4"
       />
       {#if app.control.active}
-        <span class="ml-1 inline-flex shrink-0 items-center gap-1.5 text-[12.5px] font-medium text-blue-fg"><i class="size-1.5 rounded-full bg-blue [animation:rec-pulse_1.2s_infinite]"></i>Claude is browsing</span>
+        <span class="ml-1 inline-flex shrink-0 items-center gap-1.5 text-[12.5px] font-medium text-blue-fg"><i class="size-1.5 rounded-full bg-blue [animation:rec-pulse_1.2s_infinite]"></i>Tomo is browsing</span>
       {/if}
     </form>
     <div class="ml-1.5 flex shrink-0 items-center gap-0.5">

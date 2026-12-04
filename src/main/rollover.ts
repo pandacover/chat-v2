@@ -1,14 +1,13 @@
 // Keeping Tomo's one chat with the user small.
 //
-// Claude Code compacts a session by itself, but no lower than about 100k tokens, so Tomo bounds
-// its chat instead. While the user is chatting, each reply resumes the same session: the prompt
-// cache is warm, and the history reads at about 0.1x the input price. The cache lasts about five
-// minutes, and writing it again costs about 1.25x, so once a pause has let it go cold a fresh
-// session costs nothing extra. Then, if the session has grown past a budget, the next turn starts
+// The agent runtime only drops the oldest turns once a session passes the context window, so Tomo
+// bounds its chat itself. While the user is chatting, each reply resumes the same session: the prompt
+// cache is warm, and the history reads at about 0.1x the input price. The cache lasts some
+// minutes, so once a pause has let it go cold a fresh session costs nothing extra. Then, if the session has grown past a budget, the next turn starts
 // one (an automatic boundary, history.ts): it is handed a running summary of the chat (kept by the
 // small model), the last few exchanges word for word, and as always the job list and the profile.
 // What the boundary ends is filed in memory, so recall still finds older detail. The user sees one
-// continuous chat: the boundary is never shown. Claude Code's own compaction stays on underneath.
+// continuous chat: the boundary is never shown. Dropping the oldest turns past the context window stays on underneath.
 import { summarizeSteps } from '@shared/steps'
 import type { Message, SessionKind } from '@shared/types'
 

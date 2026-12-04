@@ -1,6 +1,6 @@
 import type { ChildProcess } from 'node:child_process'
 
-// Every child process the app starts (the Claude Code processes behind replies), so quitting can
+// Every child process the app starts (the commands replies run, the user's MCP servers), so quitting can
 // stop them all.
 
 /** How long a child whose stdin was closed gets to exit before SIGTERM, and then SIGKILL. */

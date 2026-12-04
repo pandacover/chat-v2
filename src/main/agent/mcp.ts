@@ -1,17 +1,17 @@
-// The user's own MCP servers (Settings › Connections) as tool sets of a reply. Claude Code runs or
+// The user's own MCP servers (Settings › Connections) as tool sets of a reply. The agent runtime runs or
 // connects to each one itself (stdio, http or sse), with its tools deferred behind ToolSearch like
 // the app's own; every call goes through the server's allow, ask or block first. Also: the PATH a
-// started server gets, and why one that won't start fails, which Claude Code doesn't say.
+// started server gets, and why one that won't start fails, which the agent runtime doesn't say.
 import { spawn } from 'node:child_process'
 import { statSync } from 'node:fs'
 import { delimiter, isAbsolute, join } from 'node:path'
-import type { McpServerConfig, McpServerStatus } from '@anthropic-ai/claude-agent-sdk'
+import type { McpServerConfig, McpServerStatus } from './runtime'
 import { type McpCheck, type McpToolInfo, mcpToolKey, mcpVerdict } from '@shared/mcp'
 import type { Step } from '@shared/steps'
 import type { McpServer } from '../services/McpStore'
 import type { RunContext, ToolModule, ToolModuleFactory } from './module'
 
-/** How long one tool call may run before Claude Code gives up on it. */
+/** How long one tool call may run before the agent runtime gives up on it. */
 const TOOL_TIMEOUT_MS = 5 * 60_000
 
 let loginPath: string | null = null
@@ -56,14 +56,13 @@ export const readLoginPath = (timeoutMs = 8000): Promise<string | null> => {
 }
 
 /**
- * The server as Claude Code takes it. A started server inherits Claude Code's environment, which
- * holds the Anthropic API key when replies run on one: that is blanked unless the server's own
- * env sets it.
+ * The server as the agent runtime takes it. A started server inherits the app's environment, which
+ * may hold the OpenAI API key: that is blanked unless the server's own env sets it.
  */
 export const mcpConfig = (s: Pick<McpServer, 'transport' | 'command' | 'args' | 'url' | 'env' | 'headers'>): McpServerConfig => {
   if (s.transport !== 'stdio') return { type: s.transport, url: s.url, ...(Object.keys(s.headers).length ? { headers: s.headers } : {}), timeout: TOOL_TIMEOUT_MS }
   const path = serverPath()
-  const env: Record<string, string> = { ANTHROPIC_API_KEY: '', ...(path && path !== process.env.PATH ? { PATH: path } : {}), ...s.env }
+  const env: Record<string, string> = { OPENAI_API_KEY: '', ...(path && path !== process.env.PATH ? { PATH: path } : {}), ...s.env }
   return { type: 'stdio', command: s.command, args: s.args, env, timeout: TOOL_TIMEOUT_MS }
 }
 
@@ -107,13 +106,13 @@ export const argsDetail = (input: Record<string, unknown>, max: number): string 
   return short(parts.join(' · '), max)
 }
 
-/** One server as a tool set of a reply: Claude Code runs it; each call is decided by the server's rules. */
+/** One server as a tool set of a reply: The agent runtime runs it; each call is decided by the server's rules. */
 export const mcpModule =
   (s: McpServer, ask: McpAsk): ToolModuleFactory =>
   (ctx) => {
     const prefix = `mcp__${s.name}__`
     const toolOf = (name: string) => name.slice(prefix.length)
-    // The tool as the server names it (Claude Code writes weird.name as weird_name).
+    // The tool as the server names it (the agent runtime writes weird.name as weird_name).
     const label = (name: string) => `${s.name} · ${(s.tools ?? []).find((t) => mcpToolKey(t.name) === toolOf(name))?.name ?? toolOf(name)}`
     const stepFor = (name: string, input: Record<string, unknown>): Step | null => {
       const detail = argsDetail(input, 120)
@@ -141,7 +140,7 @@ export const mcpModule =
     return module
   }
 
-/** Tools as Claude Code reported them, as the store keeps them. */
+/** Tools as the agent runtime reported them, as the store keeps them. */
 export const toolsFrom = (status: McpServerStatus): McpToolInfo[] =>
   (status.tools ?? []).map((t) => ({
     name: t.name,
@@ -154,13 +153,13 @@ export const toolsFrom = (status: McpServerStatus): McpToolInfo[] =>
 export const NEEDS_AUTH =
   'The server asks for a sign-in in the browser (OAuth), which Tomo can’t do yet. If it accepts a token, add an Authorization header with it (Bearer …) instead.'
 
-/** A status from Claude Code as a check to keep. `why`: what running the command said, when it failed. */
+/** A status from the agent runtime as a check to keep. `why`: what running the command said, when it failed. */
 export const checkFrom = (status: McpServerStatus | undefined, why: string | null = null, now = Date.now()): McpCheck => {
   if (!status || status.status === 'pending') return { status: 'timeout', error: why ?? 'It didn’t answer in time.', at: now, server: null }
   if (status.status === 'connected') return { status: 'connected', error: null, at: now, server: status.serverInfo ?? null }
   if (status.status === 'needs-auth') return { status: 'needs-auth', error: NEEDS_AUTH, at: now, server: null }
   const said = status.error?.trim() || 'It failed to connect.'
-  // A URL server that refused the request: Claude Code then tries a browser sign-in, and says that failed.
+  // A URL server that refused the request: The agent runtime then tries a browser sign-in, and says that failed.
   if (/\b(?:401|403)\b|unauthori[sz]ed|forbidden|client registration/i.test(said))
     return { status: 'failed', error: `The server refused the connection: it needs a valid token. Check its Authorization header. (${short(said, 200)})`, at: now, server: null }
   return { status: 'failed', error: why ? `${why}${/connection closed/i.test(said) ? '' : ` (${said})`}` : said, at: now, server: null }
@@ -188,12 +187,12 @@ export const findCommand = (command: string, path = process.env.PATH ?? '', plat
 }
 
 /**
- * Starts a server's command for a few seconds to see why it won't run, since Claude Code says only
+ * Starts a server's command for a few seconds to see why it won't run, since the agent runtime says only
  * "Connection closed": not found, or what it wrote before it exited. Null when it ran without
  * complaint. Never sends it anything; it is stopped afterwards.
  */
 export const diagnoseCommand = (s: Pick<McpServer, 'command' | 'args' | 'env'>, waitMs = 6000): Promise<string | null> => {
-  const env = { ...process.env, ANTHROPIC_API_KEY: '', PATH: serverPath(), ...s.env }
+  const env = { ...process.env, OPENAI_API_KEY: '', PATH: serverPath(), ...s.env }
   const where = findCommand(s.command, env.PATH ?? '')
   if (!where) return Promise.resolve(`Couldn't find “${s.command}”. Check it is installed${isAbsolute(s.command) ? '' : ' and on your PATH'}, or give its full path.`)
   return new Promise((resolve) => {

@@ -2,8 +2,8 @@
 // titles and memory reads are), that writes the progress note and says whether the reply is
 // getting anywhere. The judge is the primary bot (primaryJudge): its instructions, its model (Sonnet
 // in place of a larger one), and the job's title, summary and notes. A small model (smallModelJudge)
-// is the fallback, when the primary has no Claude model or its call fails.
-import { isClaudeModel } from '@shared/models'
+// is the fallback, when the primary has no OpenAI model or its call fails.
+import { isOpenAIModel } from '@shared/models'
 import type { MemoryRecord } from '@shared/types'
 import { jobNotesBlock } from './notes'
 import type { Closer, JudgeInput, JudgeReply, ProgressJudge } from './watch'
@@ -77,14 +77,14 @@ const INSTRUCTION_CHARS = 4000
 const JOB_CHARS = 6000
 
 /**
- * The model the primary judges on: its own, except that Opus and Fable judge on Sonnet. A
- * checkpoint is a short read of the last 40 steps every 10 or so; Sonnet tells churn from progress
- * well at a fraction of the cost and time (it shouldn't hold up the reply's next tool call), while
- * Haiku is what judged before the primary did, and stays as the fallback. Null without a Claude model.
+ * The model the primary judges on: its own, except that Astra judges on Sol. A checkpoint is a
+ * short read of the last 40 steps every 10 or so; Sol tells churn from progress well at a fraction
+ * of the cost and time (it shouldn't hold up the reply's next tool call), while Luna is what judged
+ * before the primary did, and stays as the fallback. Null without an OpenAI model.
  */
-export const JUDGE_MODEL_CAP = 'claude-sonnet-5-5'
+export const JUDGE_MODEL_CAP = 'gpt-6.2-sol'
 export const judgeModel = (primaryModel: string | null | undefined): string | null =>
-  !isClaudeModel(primaryModel) ? null : /opus|fable/i.test(primaryModel) ? JUDGE_MODEL_CAP : primaryModel
+  !isOpenAIModel(primaryModel) ? null : /astra/i.test(primaryModel) ? JUDGE_MODEL_CAP : primaryModel
 
 export const primaryJudgeInstructions = (c: PrimaryContext) => {
   const who = c.worker ? `${c.worker}, one of the user's bots, is` : 'You are'

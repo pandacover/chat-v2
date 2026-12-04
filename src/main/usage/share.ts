@@ -1,4 +1,4 @@
-// Estimates how much of a usage window each piece of work used. Anthropic reports usage per
+// Estimates how much of a usage window each piece of work used. OpenAI reports usage per
 // account, not per request, so this is an estimate: each rise of a window between two readings is
 // split across the replies that ran in that time, in proportion to their API-equivalent cost.
 // A rise while nothing of Tomo's ran (claude.ai, another device) is nobody's here.

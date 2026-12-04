@@ -3,7 +3,7 @@
 // click on a page: ask; run a page script: block), and says how each went. That is work, so it runs
 // in a job's thread: in Tomo's chat, Tomo hands it to itself with start_job, and answers the report
 // in a line.
-import type { PermissionResult } from '@anthropic-ai/claude-agent-sdk'
+import type { PermissionResult } from '../../src/main/agent/runtime'
 import { fakeQuery, type Script } from '../fakeQuery'
 
 const how = (r: { permission: PermissionResult }) => (r.permission.behavior === 'deny' ? `refused (${r.permission.message})` : 'ran')

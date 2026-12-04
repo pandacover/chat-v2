@@ -27,7 +27,7 @@ const bundle = spawnSync('bun', ['build', join(repo, 'test/reconciler/smoke-quer
 if (bundle.status !== 0) throw new Error('bundling smoke-query failed')
 const data = join(work, 'data')
 mkdirSync(data)
-writeFileSync(join(data, 'config.json'), JSON.stringify({ titleModel: '', memoryModel: 'claude-haiku-5-5' }))
+writeFileSync(join(data, 'config.json'), JSON.stringify({ titleModel: '', memoryModel: 'gpt-6-luna' }))
 const seed = spawnSync('bun', [join(repo, 'test/reconciler/seed.ts'), join(data, 'chat.db')], { stdio: 'inherit', shell: true })
 if (seed.status !== 0) throw new Error('seeding failed')
 

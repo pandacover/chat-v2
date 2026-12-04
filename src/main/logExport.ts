@@ -3,12 +3,12 @@
 // log.md reads top to bottom: the job, its bots and notes, then every thread on it (every branch,
 // oldest first), each reply with its error and the tool calls it made (input, result, and whether
 // it failed), and the primary's own turns about the job (the reply that started it, the bots'
-// reports to it and its answers). log.json is the same as data. transcripts/ holds Claude Code's
+// reports to it and its answers). log.json is the same as data. transcripts/ holds the agent runtime's
 // own session files for the threads' replies, whole; of the primary's conversation, one session
 // across every job, only the entries of its replies about this job. attachments/ holds the files
 // sent in the threads.
 //
-// A reply's tool calls are read from its Claude Code session: walking back from the last entry it
+// A reply's tool calls are read from its agent session: walking back from the last entry it
 // wrote (its checkpoint) along parentUuid to the prompt that started it. Parallel calls fork that
 // chain (their results hang off the first call), so results are found by tool_use_id across the
 // file. Only 'user' and 'assistant' entries count: 'api-request-blob' entries repeat what was sent.
@@ -69,7 +69,7 @@ export const collectLog = (d: DbApi, sessionId: string): LogData | undefined => 
   }
 }
 
-// ---- Claude Code transcripts ------------------------------------------------------------------
+// ---- the agent runtime transcripts ------------------------------------------------------------------
 
 export interface ToolCall {
   id: string
@@ -117,7 +117,44 @@ const textOf = (content: unknown): string =>
         ? ''
         : JSON.stringify(content)
 
-/** Reads a Claude Code session file: its entries by uuid, and every tool call in it with its result. */
+/** A line the agent runtime wrote (agent/runtime/sessions.ts), in the shape the rest of this file reads. */
+type RuntimeItem = { type?: string; role?: string; content?: unknown; call_id?: string; name?: string; arguments?: string; output?: unknown }
+const fromRuntime = (raw: { uuid: string; parentUuid: string | null; kind: string; items: RuntimeItem[]; at?: string; error?: string; failed?: string[] }): Entry => {
+  const parts = (content: unknown): Block[] =>
+    typeof content === 'string'
+      ? [{ type: 'text', text: content }]
+      : Array.isArray(content)
+        ? (content as Array<{ type?: string; text?: string }>).map((p) =>
+            p.type === 'input_text' || p.type === 'output_text' ? { type: 'text', text: p.text ?? '' } : p.type === 'input_image' ? { type: 'image' } : { type: p.type?.replace(/^input_/, '') ?? 'part' }
+          )
+        : []
+  const args = (s: string | undefined) => {
+    try {
+      return JSON.parse(s ?? '{}') as unknown
+    } catch {
+      return s ?? null
+    }
+  }
+  const failed = new Set(raw.failed ?? [])
+  const content: Block[] =
+    raw.kind === 'tools'
+      ? raw.items.filter((i) => i.type === 'function_call_output').map((i) => ({ type: 'tool_result', tool_use_id: i.call_id, content: parts(i.output), is_error: failed.has(i.call_id ?? '') }))
+      : raw.items.flatMap((i): Block[] =>
+          i.type === 'message' ? parts(i.content) : i.type === 'function_call' ? [{ type: 'tool_use', id: i.call_id, name: i.name, input: args(i.arguments) }] : []
+        )
+  if (raw.error) content.push({ type: 'text', text: raw.error })
+  return {
+    type: raw.kind === 'assistant' ? 'assistant' : 'user',
+    uuid: raw.uuid,
+    parentUuid: raw.parentUuid,
+    timestamp: raw.at,
+    ...(raw.error ? { isApiErrorMessage: true, error: raw.error } : {}),
+    // One entry per model call: its uuid stands for the call.
+    message: { ...(raw.kind === 'assistant' ? { id: raw.uuid } : {}), content }
+  }
+}
+
+/** Reads an agent session file: its entries by uuid, and every tool call in it with its result. */
 export const readTranscript = (jsonl: string): Transcript => {
   const entries = new Map<string, Entry>()
   const calls = new Map<string, ToolCall>()
@@ -127,7 +164,8 @@ export const readTranscript = (jsonl: string): Transcript => {
     if (!line.trim()) continue
     let e: Entry
     try {
-      e = JSON.parse(line) as Entry
+      const raw = JSON.parse(line) as Entry & { kind?: string; items?: RuntimeItem[] }
+      e = typeof raw.kind === 'string' && Array.isArray(raw.items) ? fromRuntime(raw as Parameters<typeof fromRuntime>[0]) : raw
     } catch {
       continue
     }
@@ -278,7 +316,7 @@ export interface RenderInput {
   about: LogAbout
   settings: Settings | null
   exportedAt: number
-  /** The transcripts read, by Claude Code session id; a session missing here had no file left. */
+  /** The transcripts read, by agent session id; a session missing here had no file left. */
   transcripts: Map<string, Transcript>
   /** Each transcript's file in the archive, and those that are there whole (not an excerpt). */
   transcriptFile: Map<string, string>
@@ -302,7 +340,7 @@ export const renderLog = (input: RenderInput): string => {
     'This holds everything said in these threads, the files sent in them, and what each reply did on the computer and in the browser. Look through it before you share it.',
     '',
     '- `log.md`: this file. `log.json`: the same, as data.',
-    "- `transcripts/`: Claude Code's own record of each reply's session, every tool call with its full input and result. The primary bot's conversation spans every job, so only its replies about this one are there (`.excerpt.jsonl`).",
+    "- `transcripts/`: the agent runtime's own record of each reply's session, every tool call with its full input and result. The primary bot's conversation spans every job, so only its replies about this one are there (`.excerpt.jsonl`).",
     '- `attachments/`: the files sent in the threads.',
     ''
   )
@@ -328,7 +366,7 @@ export const renderLog = (input: RenderInput): string => {
 
   if (settings) {
     out.push('## Settings', '')
-    out.push(`- Sign-in: ${settings.auth === 'apiKey' ? 'Anthropic API key' : 'Claude Code login'}`, `- Default model: ${settings.defaultModel} · effort ${settings.effort}`)
+    out.push(`- Sign-in: ${settings.auth === 'apiKey' ? 'OpenAI API key' : 'ChatGPT sign-in'}`, `- Default model: ${settings.defaultModel} · effort ${settings.effort}`)
     out.push(`- Title model: ${settings.titleModel || 'off'} · memory model: ${settings.memoryModel || 'off'} · artifacts ${settings.artifactsEnabled ? 'on' : 'off'}`, '')
   }
 
@@ -360,9 +398,9 @@ export const renderLog = (input: RenderInput): string => {
       out.push('')
     }
     if (m.role !== 'assistant' || !m.agentSession) return
-    if (!transcripts.has(m.agentSession)) return out.push(`Claude Code session \`${m.agentSession}\`: its transcript is gone.`, '')
+    if (!transcripts.has(m.agentSession)) return out.push(`agent session \`${m.agentSession}\`: its transcript is gone.`, '')
     const activity = input.activity.get(m.id) ?? { calls: [], apiErrors: [] }
-    out.push(`Claude Code session: \`${input.transcriptFile.get(m.agentSession)}\``, '')
+    out.push(`Agent session: \`${input.transcriptFile.get(m.agentSession)}\``, '')
     for (const e of activity.apiErrors) out.push(`**API error:** ${e}`, '')
     if (activity.calls.length) {
       const failed = activity.calls.filter((c) => c.failed).length
@@ -523,7 +561,7 @@ export const logFileName = (title: string, at: Date) =>
   `tomo-log-${safeName(title).replace(/\s+/g, '-').toLowerCase().slice(0, 40)}-${at.toISOString().slice(0, 19).replace(/[:T]/g, '-')}.zip`
 
 export interface ExportDeps {
-  /** A Claude Code session's files (agent/driver.ts transcripts). */
+  /** A agent session's files (agent/driver.ts transcripts). */
   transcripts: (id: string) => Array<{ path: string; name: string }>
   about: LogAbout
   settings: Settings | null
@@ -543,7 +581,7 @@ export const exportLog = async (data: LogData, file: string, deps: ExportDeps): 
   const exportedAt = deps.now ?? Date.now()
   const all = [...data.threads.flatMap((t) => t.messages), ...data.primary]
 
-  // Every Claude Code session the threads' replies ran in, whole, subagents' files included. The
+  // Every agent session the threads' replies ran in, whole, subagents' files included. The
   // primary's conversation is one session across every job: only its replies about this one go in.
   const sessionsOf = (list: LoggedMessage[]) => new Set(list.flatMap((m) => (m.agentSession ? [m.agentSession] : [])))
   const whole = sessionsOf(data.threads.flatMap((t) => t.messages))

@@ -70,12 +70,12 @@ export interface Usage {
   cacheWriteTokens?: number
   /** Thinking, counted in completionTokens. */
   reasoningTokens: number
-  /** US dollars, as Claude Code estimates them; null when not reported (a stopped reply). */
+  /** US dollars, as the agent runtime estimates them; null when not reported (a stopped reply). */
   cost: number | null
   /** Model calls behind the reply (more than one when it used tools). */
   requests: number
   /**
-   * How big the reply's Claude Code session is once it ends: what its last model call read
+   * How big the reply's agent session is once it ends: what its last model call read
    * (input, cached or not) plus what it wrote. Missing on replies from before it was kept.
    */
   contextTokens?: number
@@ -164,7 +164,7 @@ export interface Session {
   /**
    * primary: the primary bot's conversation, which never branches, forks or ends (its turns live
    * in job threads). shared: a job's thread, which the user, the primary and every bot on the job
-   * write in (bots' posts). worker: one bot's own thread on a job, its own Claude Code session,
+   * write in (bots' posts). worker: one bot's own thread on a job, its own agent session,
    * which the user can open and write in too.
    */
   kind: SessionKind
@@ -402,14 +402,14 @@ export interface SessionView {
   path: PathNode[]
 }
 
-/** How hard Claude thinks before it answers; higher is slower and costs more. */
+/** How hard the model reasons before it answers; higher is slower and costs more. */
 export type Effort = 'low' | 'medium' | 'high' | 'xhigh' | 'max'
 
 export interface Settings {
   defaultModel: string
   systemPrompt: string
   effort: Effort
-  /** Replies run on the Claude Code sign-in (`claude`, then /login), or on an Anthropic API key. */
+  /** Replies run on a ChatGPT sign-in (the user's plan), or on an OpenAI API key. */
   auth: 'login' | 'apiKey'
   sttModel: string
   sttLanguage: string
@@ -422,9 +422,18 @@ export interface Settings {
   alwaysOnTop: boolean
 }
 
+/** Who is signed in with ChatGPT. */
+export interface ChatGptAccount {
+  email: string | null
+  /** The ChatGPT plan (plus, pro, …), when the sign-in says. */
+  plan: string | null
+}
+
 export interface SettingsView {
   settings: Settings
-  hasAnthropicKey: boolean
+  hasOpenAIKey: boolean
+  /** The ChatGPT sign-in, or null when signed out. */
+  chatgpt: ChatGptAccount | null
   hasElevenLabsKey: boolean
   configPath: string
 }
@@ -432,7 +441,7 @@ export interface SettingsView {
 export interface SettingsPatch {
   settings?: Partial<Settings>
   /** `undefined` leaves the key untouched, `''` clears it. */
-  anthropicKey?: string
+  openaiKey?: string
   elevenLabsKey?: string
 }
 
@@ -519,7 +528,7 @@ export interface Api {
     fork(sessionId: string, messageId: string): Promise<SessionView>
     /**
      * Export log: asks where to save, then writes the thread's job (every thread on it, the
-     * primary's turns about it, each reply's tool calls, Claude Code's transcripts, the files sent)
+     * primary's turns about it, each reply's tool calls, the agent runtime's transcripts, the files sent)
      * as a zip. Null when the user cancels.
      */
     exportLog(id: string): Promise<LogExport | null>
@@ -611,6 +620,13 @@ export interface Api {
     get(): Promise<SettingsView>
     update(patch: SettingsPatch): Promise<SettingsView>
     openConfigFile(): Promise<void>
+  }
+  chatgpt: {
+    /** Opens ChatGPT's sign-in page in the browser and resolves once the user has signed in there. */
+    signIn(): Promise<SettingsView>
+    /** Stops waiting for a sign-in. */
+    cancel(): Promise<void>
+    signOut(): Promise<SettingsView>
   }
   stt: {
     /** Asks for microphone access where the OS requires it (macOS); false when it is off. */

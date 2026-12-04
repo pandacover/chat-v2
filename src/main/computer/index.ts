@@ -25,7 +25,7 @@ export type { Waiting, TeachOutcome, ApprovalKind, Deputy, DeputyRequest } from 
 export type { Platform } from './platform/types'
 
 /** Fast models think little on each click-and-look step; the thorough one a bit more. */
-export const effortFor = (model: string): 'low' | 'medium' => (/haiku|sonnet/i.test(model) ? 'low' : 'medium')
+export const effortFor = (model: string): 'low' | 'medium' => (/luna|sol/i.test(model) ? 'low' : 'medium')
 
 /** How one reply's computer use runs: its mode (read at every call), and the rules of its bot. */
 export interface ModuleOptions {

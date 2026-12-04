@@ -227,7 +227,7 @@ describe('the video tools', () => {
     const paths = AppPaths.layer(dir)
     const settings = SettingsStore.layer({ encrypt: (s) => s, decrypt: (s) => s }).pipe(Layer.provide(paths))
     const base = Layer.mergeAll(Db.layer(join(dir, 'chat.db')), settings, paths)
-    const agent = Agent.layer({ query: fake.query, configDir: join(dir, 'claude'), cwd: dir, clientApp: 'tomo/test' })
+    const agent = Agent.layer({ query: fake.query, sessionsDir: join(dir, 'sessions'), chatgptToken: async () => 'chatgpt-token', cwd: dir, clientApp: 'tomo/test' })
     const computer = ComputerUse.layer({ platform: null, overlay: noOverlay, remember: async () => {} })
     const probe = async () => ({ duration: 60, width: 1280, height: 720 })
     const providers = Layer.mergeAll(agent, Attachments.layerWith(() => null, probe), computer, ElevenLabs.layer).pipe(Layer.provideMerge(base))

@@ -51,7 +51,7 @@ describe('research tools', () => {
     expect(tools.map((t) => t.name).sort()).toEqual(['click', 'evaluate', 'history', 'navigate', 'press', 'read', 'record', 'screenshot', 'scroll', 'search', 'snapshot', 'type', 'wait'])
     for (const t of tools) {
       expect(t.description!.length).toBeGreaterThan(20)
-      expect(String((t._meta as Record<string, unknown> | undefined)?.['anthropic/searchHint'] ?? '').length).toBeGreaterThan(10)
+      expect(String((t._meta as Record<string, unknown> | undefined)?.['tomo/searchHint'] ?? '').length).toBeGreaterThan(10)
       // Deferred: none asks to be loaded up front.
       expect((t._meta as Record<string, unknown> | undefined)?.['anthropic/alwaysLoad']).not.toBe(true)
     }

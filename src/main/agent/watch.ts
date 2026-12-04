@@ -150,7 +150,7 @@ export const makeWatch = (deps: WatchDeps, target: WatchTarget, control: WatchCo
   let paused: Pause | null = null
   /** A pause decided off a tool call (by the judge), for the next hook to carry out. */
   let pending: Pause | null = null
-  /** A hook said stop; a model call after it means Claude Code went on anyway. */
+  /** A hook said stop; a model call after it means the agent runtime went on anyway. */
   let stopSent = false
   let nextCheckpoint = schedule.first
   let judging: AbortController | null = null

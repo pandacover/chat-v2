@@ -7,7 +7,7 @@
 // RunContext.jobId, and Chat.toolSets adds noteModule for replies on a job:
 //   noteModule((jobId, note, origin) => Effect.runPromise(db.use((d) => d.writeNote(jobId, note, origin))))
 // and the reply's instructions get jobNotesBlock(d.jobNotes(jobId)).
-import { createSdkMcpServer, tool } from '@anthropic-ai/claude-agent-sdk'
+import { createSdkMcpServer, tool } from './runtime'
 import { z } from 'zod'
 import type { JobNoteKind, MemoryRecord } from '@shared/types'
 import { NOTE_KINDS, SINGLE_NOTES } from '../services/memoryStore'

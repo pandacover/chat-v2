@@ -29,7 +29,7 @@ const start = <A>(dir: string, f: (s: typeof SettingsStore.Service) => Effect.Ef
 const file = (dir: string, name = 'config.json') => JSON.parse(readFileSync(join(dir, name), 'utf8')) as Record<string, unknown>
 
 describe('config.json', () => {
-  test('a file from the OpenRouter days loads on Claude, and its old keys go at the next save', async () => {
+  test('a file from the OpenRouter days loads on OpenAI, and its old keys go at the next save', async () => {
     const dir = tempDir()
     writeFileSync(join(dir, 'config.json'), JSON.stringify({ configVersion: 2, defaultModel: 'openrouter/auto', temperature: 0.3, pdfEngine: 'native', systemPrompt: 'Be brief.', alwaysOnTop: true }))
     expect(await start(dir, (s) => s.get)).toEqual({ ...DEFAULT_SETTINGS, systemPrompt: 'Be brief.', alwaysOnTop: true })
@@ -39,9 +39,9 @@ describe('config.json', () => {
     expect(file(dir)).toEqual({ ...DEFAULT_SETTINGS, systemPrompt: 'Be brief.', alwaysOnTop: true, effort: 'high' })
   })
 
-  test('a fresh install starts on the default model, signed in through Claude Code', async () => {
+  test('a fresh install starts on the default model, signed in with ChatGPT', async () => {
     const dir = tempDir()
-    expect(await start(dir, (s) => s.get)).toMatchObject({ defaultModel: DEFAULT_MODEL, auth: 'login', titleModel: 'claude-haiku-5-5', memoryModel: 'claude-haiku-5-5' })
+    expect(await start(dir, (s) => s.get)).toMatchObject({ defaultModel: DEFAULT_MODEL, auth: 'login', titleModel: 'gpt-6-luna', memoryModel: 'gpt-6-luna' })
     expect(file(dir).defaultModel).toBe(DEFAULT_MODEL)
   })
 
@@ -55,27 +55,27 @@ describe('config.json', () => {
 })
 
 describe('API keys', () => {
-  test('the Anthropic key is stored encrypted; an OpenRouter key from before is dropped at the next save', async () => {
+  test('the OpenAI key is stored encrypted; an OpenRouter key from before is dropped at the next save', async () => {
     const dir = tempDir()
     writeFileSync(join(dir, 'secrets.json'), JSON.stringify({ openrouter: 'xsk-or-old', elevenlabs: 'xel-1' }))
-    const saved = await start(dir, (s) => s.update({ anthropicKey: ' sk-ant-1 ' }))
-    expect(saved).toMatchObject({ hasAnthropicKey: true, hasElevenLabsKey: true })
-    expect(file(dir, 'secrets.json')).toEqual({ anthropic: 'xsk-ant-1', elevenlabs: 'xel-1' })
-    expect(await start(dir, (s) => s.apiKey('anthropic'))).toBe('sk-ant-1')
+    const saved = await start(dir, (s) => s.update({ openaiKey: ' sk-proj-1 ' }))
+    expect(saved).toMatchObject({ hasOpenAIKey: true, hasElevenLabsKey: true })
+    expect(file(dir, 'secrets.json')).toEqual({ openai: 'xsk-proj-1', elevenlabs: 'xel-1' })
+    expect(await start(dir, (s) => s.apiKey('openai'))).toBe('sk-proj-1')
   })
 
-  test('ANTHROPIC_API_KEY works in place of a saved key, and without either the error says where to add one', async () => {
+  test('OPENAI_API_KEY works in place of a saved key, and without either the error says where to add one', async () => {
     const dir = tempDir()
-    const before = process.env.ANTHROPIC_API_KEY
+    const before = process.env.OPENAI_API_KEY
     try {
-      delete process.env.ANTHROPIC_API_KEY
-      await expect(start(dir, (s) => s.apiKey('anthropic'))).rejects.toThrow('Add your Anthropic API key in Settings (or set ANTHROPIC_API_KEY).')
-      process.env.ANTHROPIC_API_KEY = 'sk-ant-env'
-      expect(await start(dir, (s) => s.apiKey('anthropic'))).toBe('sk-ant-env')
-      expect((await start(dir, (s) => s.view)).hasAnthropicKey).toBe(true)
+      delete process.env.OPENAI_API_KEY
+      await expect(start(dir, (s) => s.apiKey('openai'))).rejects.toThrow('Add your OpenAI API key in Settings (or set OPENAI_API_KEY).')
+      process.env.OPENAI_API_KEY = 'sk-proj-env'
+      expect(await start(dir, (s) => s.apiKey('openai'))).toBe('sk-proj-env')
+      expect((await start(dir, (s) => s.view)).hasOpenAIKey).toBe(true)
     } finally {
-      if (before === undefined) delete process.env.ANTHROPIC_API_KEY
-      else process.env.ANTHROPIC_API_KEY = before
+      if (before === undefined) delete process.env.OPENAI_API_KEY
+      else process.env.OPENAI_API_KEY = before
     }
   })
 })

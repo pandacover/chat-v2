@@ -100,7 +100,7 @@ export class Reconciler extends Context.Service<
 
       const authFor = (settings: Settings) =>
         settings.auth === 'apiKey'
-          ? settingsStore.apiKey('anthropic').pipe(Effect.map((key): Auth => ({ kind: 'apiKey', key })))
+          ? settingsStore.apiKey('openai').pipe(Effect.map((key): Auth => ({ kind: 'apiKey', key })))
           : Effect.succeed<Auth>({ kind: 'login' })
 
       const run = (trigger: 'idle' | 'manual') =>

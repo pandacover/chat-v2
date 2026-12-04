@@ -1,6 +1,6 @@
-// Account usage for the app: the meter Anthropic reports for a Claude sign-in (or dollars for an
+// Account usage for the app: the meter OpenAI reports for a ChatGPT sign-in (or dollars for an
 // API key), replies paused at a limit until it resets, and each chat's estimated share of a window.
-// Tomo asks for no budgets: Anthropic's plan limits and API spend limits already ration usage.
+// Tomo asks for no budgets: OpenAI's plan limits and API spend limits already ration usage.
 //
 // The meter is read after replies (debounced, at most once a minute), when a view of it opens, and
 // after rate-limit events; never on a timer. Readings and reply runs are kept in chat.db, so the

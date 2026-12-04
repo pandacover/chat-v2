@@ -155,7 +155,7 @@
     { id: 'system', icon: 'monitor', label: 'System' }
   ]
 
-  const authLabel = $derived(app.settings?.settings.auth === 'apiKey' ? 'API key' : 'Claude sign-in')
+  const authLabel = $derived(app.settings?.settings.auth === 'apiKey' ? 'API key' : 'ChatGPT sign-in')
 
   // Drag the right edge to resize; the width is kept across launches. Double-click resets it.
   const DEFAULT_WIDTH = 256

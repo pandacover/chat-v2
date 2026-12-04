@@ -1,7 +1,7 @@
 <script lang="ts">
   import { tip } from '@/lib/tooltip'
   import { tick, untrack } from 'svelte'
-  import { isClaudeModel } from '@shared/models'
+  import { isOpenAIModel } from '@shared/models'
   import { fade, fly } from '@/lib/motion'
   import { shortcut } from '@/lib/keys'
   import { app } from '@/lib/store.svelte'
@@ -43,7 +43,7 @@
   /** Voice on a new chat: the composer docks, the rest fades, and the mascot takes the centre. */
   const stage = $derived(empty && voice.home !== 'off')
   // A chat from before Claude keeps its old model id; it now runs on the default.
-  const model = $derived(isClaudeModel(app.chat.model) ? app.chat.model : (app.settings?.settings.defaultModel ?? ''))
+  const model = $derived(isOpenAIModel(app.chat.model) ? app.chat.model : (app.settings?.settings.defaultModel ?? ''))
   /**
    * Messages sent while a reply ran, still waiting: turns after their thread's last reply (the
    * primary's conversation runs across threads, so each thread is looked at on its own). Bots'
@@ -308,10 +308,10 @@
       <div class="fadeable">
         <h1 class="mt-[26px] mb-2.5 font-display text-[42px] leading-[1.05] font-light tracking-[-0.035em] text-balance">What are we working on?</h1>
         <p class="mb-7 text-[15.5px] text-fg-3">
-          Type, talk, or let Claude use your browser{app.computerSupported ? ' and computer' : ''}.
-          {#if app.settings && app.settings.settings.auth === 'apiKey' && !app.settings.hasAnthropicKey}
+          Type, talk, or let Tomo use your browser{app.computerSupported ? ' and computer' : ''}.
+          {#if app.settings && app.settings.settings.auth === 'apiKey' && !app.settings.hasOpenAIKey}
             <button class="ml-1 text-fg-2 underline decoration-fg-4 underline-offset-4 hover:decoration-fg" onclick={() => (app.settingsOpen = true)}>
-              Add your Anthropic API key to begin.
+              Add your OpenAI API key to begin.
             </button>
           {/if}
         </p>

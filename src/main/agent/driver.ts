@@ -1,14 +1,15 @@
-// Runs replies, chat titles and memory reads on Claude Code, through the Claude Agent SDK.
+// Runs replies, chat titles and memory reads on OpenAI's models, through the agent runtime
+// (runtime/query.ts), signed in with ChatGPT or with an OpenAI API key.
 //
 // A reply is one `query()`: the chat's own system prompt, the tool sets it has on (see
 // module.ts), and the new user message. Each tool set is an in-process MCP server whose tools are
-// all deferred behind the SDK's ToolSearch, so the prompt carries one tool schema however many
-// tools there are; the model loads the ones it needs. Claude Code keeps each chat's history in
-// its own session files (in this app's data folder, not the user's ~/.claude), and the next turn
-// resumes the session of the reply it answers (see history.ts).
+// all deferred behind ToolSearch, so the prompt carries one tool schema however many tools there
+// are; the model loads the ones it needs. The runtime keeps each chat's history in session files
+// (in this app's data folder), and the next turn resumes the session of the reply it answers (see
+// history.ts).
 import { existsSync, readdirSync, rmSync } from 'node:fs'
 import { join, relative } from 'node:path'
-import type { CanUseTool, HookCallback, HookJSONOutput, McpServerConfig, McpServerStatus, Options, SDKAssistantMessageError, SDKMessage, SDKResultMessage, SDKUserMessage } from '@anthropic-ai/claude-agent-sdk'
+import type { CanUseTool, FetchFn, HookCallback, HookJSONOutput, McpServerConfig, McpServerStatus, Options, SDKAssistantMessageError, SDKMessage, SDKResultMessage, SDKUserMessage } from './runtime'
 import { Context, Layer } from 'effect'
 import type { Step } from '@shared/steps'
 import type { Effort, NewAttachmentInput, Usage } from '@shared/types'
@@ -16,8 +17,9 @@ import { errorMessage } from '../errors'
 import type { RunContext, ToolModule, ToolModuleFactory } from './module'
 import type { HookAnswer, Pause, Watch, WatchControl } from './watch'
 import { type AccountReading, REJECTED, probeAccount, rateLimitOf } from '../usage/sdk'
+import { sessionFile } from './runtime/sessions'
 
-/** `query` from the SDK, or a stand-in in tests. */
+/** `query` from the runtime, or a stand-in in tests. */
 export type QueryFn = (params: { prompt: AsyncIterable<SDKUserMessage>; options: Options }) => AsyncIterable<SDKMessage>
 
 /** A content block of a user message, as the Messages API takes it. */
@@ -30,8 +32,8 @@ export type Auth = { kind: 'login' } | { kind: 'apiKey'; key: string }
 
 export interface AgentDeps {
   query: QueryFn
-  /** Claude Code's own folder for this app (CLAUDE_CONFIG_DIR): sessions and its state. */
-  configDir: string
+  /** Where the runtime keeps sessions, one `<id>.jsonl` each. */
+  sessionsDir: string
   /**
    * The working directory of every query. It names the sessions folder, so it never changes; a
    * computer chat's shell commands start here too.
@@ -39,18 +41,25 @@ export interface AgentDeps {
   cwd: string
   /** "tomo/<version>", sent with every request. */
   clientApp: string
-  /** The Claude Code binary, where the SDK can't find it (a packaged app keeps it outside app.asar). */
-  executable?: string
-  spawn?: Options['spawnClaudeCodeProcess']
+  /** The ChatGPT sign-in's access token, refreshed as needed (runtime/chatgpt.ts). */
+  chatgptToken: () => Promise<string>
+  /** Drops the ChatGPT sign-in when OpenAI says the account is disconnected. */
+  chatgptInvalidate?: () => void
+  /** The HTTP client for model calls (Electron's net.fetch in the app, which honours system proxies). */
+  fetch?: FetchFn
+  /** Told of every process a reply's commands start (the app stops them on quit). */
+  trackProcess?: Options['trackProcess']
+  /** The Responses API's base URL (default: OPENAI_BASE_URL, or OpenAI's). */
+  baseURL?: string
 }
 
-/** Which Claude Code session a reply runs in. */
+/** Which session a reply runs in. */
 export interface SessionPlan {
   /** The session's id: the one resumed, or a new one. */
   id: string
   /** Continues `session` from its entry `at`, on a copy (`fork`) when other turns came after it. */
   resume: { session: string; at: string; fork: boolean } | null
-  /** Claude Code's running total for the resumed session, which a resumed reply's total starts from. */
+  /** The resumed session's running cost, which a resumed reply's total starts from. */
   baseCost: number
 }
 
@@ -79,7 +88,7 @@ export interface ReplyHooks {
   attach(file: NewAttachmentInput): Promise<void>
   /** The newest entry of this reply in its session: where the next turn continues from. */
   checkpoint(uuid: string): void
-  /** A rate-limit event (the SDK's SDKRateLimitInfo; see usage/sdk.ts), or a failure on a rate limit. */
+  /** A rate-limit event (SDKRateLimitInfo; see usage/sdk.ts), or a failure on a rate limit. */
   rateLimit?(info: unknown): void
   /** A tool call started (true) or the last one running ended (false): the bot is working, or thinking again. */
   tool?(running: boolean): void
@@ -89,7 +98,7 @@ export interface ReplyHooks {
 
 export interface ReplyResult {
   usage: Usage | null
-  /** Claude Code's running total for the session afterwards, in dollars. */
+  /** The session's running cost afterwards, in dollars. */
   sessionCost: number | null
   /** The reply was paused because it seemed stuck; Continue resumes it. */
   paused: Pause | null
@@ -111,35 +120,12 @@ const once = async function* (content: PromptBlock[]): AsyncGenerator<SDKUserMes
   yield { type: 'user', message: { role: 'user', content: content as SDKUserMessage['message']['content'] }, parent_tool_use_id: null }
 }
 
-/**
- * The environment of the Claude Code process. CLAUDE_CONFIG_DIR keeps its sessions and state in
- * this app's folder, out of the user's own Claude Code history; CLAUDE_SECURESTORAGE_CONFIG_DIR
- * keeps the sign-in where `claude` /login put it (the user's ~/.claude, or the macOS keychain
- * entry for it), so the app shares that login without copying it.
- */
-export const agentEnv = (base: NodeJS.ProcessEnv, deps: Pick<AgentDeps, 'configDir' | 'clientApp'>, auth: Auth): Record<string, string | undefined> => {
-  const env: Record<string, string | undefined> = { ...base }
-  delete env.ANTHROPIC_API_KEY
-  delete env.ANTHROPIC_AUTH_TOKEN
-  if (auth.kind === 'apiKey') env.ANTHROPIC_API_KEY = auth.key
-  return {
-    ...env,
-    CLAUDE_CONFIG_DIR: deps.configDir,
-    CLAUDE_SECURESTORAGE_CONFIG_DIR: base.CLAUDE_SECURESTORAGE_CONFIG_DIR ?? base.CLAUDE_CONFIG_DIR ?? '',
-    // A Claude sign-in otherwise brings the account's claude.ai connectors: about 25k tokens of schemas.
-    ENABLE_CLAUDEAI_MCP_SERVERS: 'false',
-    // Every MCP tool is deferred behind ToolSearch, however few there are.
-    ENABLE_TOOL_SEARCH: 'true',
-    CLAUDE_AGENT_SDK_CLIENT_APP: deps.clientApp
-  }
-}
-
 const textOf = (content: unknown) =>
   Array.isArray(content) ? content.map((b: { type?: string; text?: string }) => (b.type === 'text' ? (b.text ?? '') : '')).join('') : ''
 
 /**
- * The HTTP status and message of an API error as Claude Code words it, e.g. `API Error: 500
- * {"type":"error","error":{"type":"api_error","message":"Internal server error"},"request_id":"…"}`.
+ * The HTTP status and message of an API error as the runtime words it, e.g. `API Error: 500 The
+ * server had an error`, or with a JSON body after the status.
  */
 export const apiErrorOf = (text: string): { status: number; message: string | null } | null => {
   const m = /API Error:\s*(\d{3})\b\s*([\s\S]*)/i.exec(text)
@@ -155,7 +141,7 @@ export const apiErrorOf = (text: string): { status: number; message: string | nu
   return { status: Number(m[1]), message }
 }
 
-/** What to tell the user when Claude Code reports an error, plus what it said (`detail`). `retries`: how often Claude Code had retried the request. */
+/** What to tell the user when a reply fails, plus what the API said (`detail`). `retries`: how often the request had been retried. */
 export const describeFailure = (kind: SDKAssistantMessageError | null, detail: string, auth: Auth, model: string, retries = 0) => {
   const api = apiErrorOf(detail)
   const tried = retries > 0 ? `, still failing after ${retries} ${retries === 1 ? 'retry' : 'retries'}` : ''
@@ -164,42 +150,42 @@ export const describeFailure = (kind: SDKAssistantMessageError | null, detail: s
       case 'authentication_failed':
       case 'oauth_org_not_allowed':
         return auth.kind === 'apiKey'
-          ? "Anthropic didn't accept the API key. Check it in Settings."
-          : "Claude Code isn't signed in. Run `claude` in a terminal and sign in with /login, or use an Anthropic API key in Settings."
+          ? "OpenAI didn't accept the API key. Check it in Settings."
+          : 'Your ChatGPT sign-in has ended. Sign in with ChatGPT again in Settings, or use an OpenAI API key.'
       case 'billing_error':
-        return 'Your Anthropic account has a billing problem or no credit left.'
+        return 'Your OpenAI account has a billing problem or no credit left.'
       case 'rate_limit':
         return "You've reached a usage or rate limit."
       case 'overloaded':
-        return `Claude is overloaded right now${tried}. Nothing was wrong with the task or its tools; the work so far is kept, so Continue in a minute.`
+        return `OpenAI is overloaded right now${tried}. Nothing was wrong with the task or its tools; the work so far is kept, so Continue in a minute.`
       case 'server_error':
-        return `Claude's API had a server error${api ? ` (${api.status})` : ''}${tried}. That's on Anthropic's side, not a problem with the task or a tool; the work so far is kept, so Continue in a minute.`
+        return `OpenAI's API had a server error${api ? ` (${api.status})` : ''}${tried}. That's on OpenAI's side, not a problem with the task or a tool; the work so far is kept, so Continue in a minute.`
       case 'max_output_tokens':
-        return 'The reply hit the longest output Claude can write in one go. Continue picks it up from there.'
+        return 'The reply hit the longest output the model can write in one go. Continue picks it up from there.'
       case 'invalid_request':
-        return "Claude's API refused the request as invalid. Retry it; if it keeps happening, start a new chat."
+        return "OpenAI's API refused the request as invalid. Retry it; if it keeps happening, start a new chat."
       case 'model_not_found':
         return `${model} isn't available to your account.`
       case 'account_on_hold':
       case 'verification_required':
-        return 'Your Anthropic account needs attention before it can be used.'
+        return 'Your OpenAI account needs attention before it can be used.'
       default:
         return null
     }
   })()
   // What it said: an API error's own message, not its JSON envelope.
   const said = (api?.message ? `${api.status}: ${api.message}` : detail).replace(/\s+/g, ' ').trim().slice(0, 300)
-  if (!lead) return said || 'Claude Code stopped with an error.'
+  if (!lead) return said || 'The reply stopped with an error.'
   return said && !lead.includes(said) ? `${lead} (${said})` : lead
 }
 
-/** An error Claude Code reported in words only, without an assistant message saying what kind. */
+/** An error reported in words only, without an assistant message saying what kind. */
 const kindOf = (text: string): SDKAssistantMessageError | null =>
-  /not logged in|\/login|invalid api key|invalid x-api-key/i.test(text)
+  /not signed in|sign in again|incorrect api key|invalid api key|API Error:\s*401\b/i.test(text)
     ? 'authentication_failed'
     : /credit balance|billing/i.test(text)
       ? 'billing_error'
-      : /rate limit|hit your limit/i.test(text)
+      : /rate limit|usage limit|hit your limit/i.test(text)
         ? 'rate_limit'
         : /overloaded|API Error:\s*529\b/i.test(text)
           ? 'overloaded'
@@ -211,10 +197,10 @@ type Failure = { kind: SDKAssistantMessageError; text: string }
 
 /**
  * The message for a query that failed: from its error message if there was one, else from what the
- * SDK threw or the result said. An 'unknown' kind is read from the words (an API 500 can come so).
+ * runtime threw or the result said. An 'unknown' kind is read from the words (an API 500 can come so).
  */
 const explain = (failure: Failure | null, said: string, auth: Auth, model: string, retries = 0) => {
-  const detail = (failure?.text || said).replace(/^Claude Code returned an error result:\s*/, '')
+  const detail = failure?.text || said
   const kind = failure?.kind && failure.kind !== 'unknown' ? failure.kind : (kindOf(detail) ?? failure?.kind ?? null)
   return describeFailure(kind, detail, auth, model, retries)
 }
@@ -251,7 +237,7 @@ const usageOf = (r: SDKResultMessage, cost: number | null, lastCall: number | nu
 
 const NO_ANSWER: HookAnswer = { context: null, stop: null }
 
-/** A failed tool result's words, in one short line for its step (Claude Code wraps them in <tool_use_error>). */
+/** A failed tool result's words, in one short line for its step (the runtime wraps them in <tool_use_error>). */
 export const failureLine = (content: unknown): string | null => {
   const text = typeof content === 'string' ? content : textOf(content)
   const line = text
@@ -262,7 +248,7 @@ export const failureLine = (content: unknown): string | null => {
 }
 
 /**
- * Tool results reach the watch as soon as Claude Code has them, before the model sees them: a
+ * Tool results reach the watch as soon as the runtime has them, before the model sees them: a
  * nudge rides along with the result (additionalContext), and a pause stops the reply right there
  * (continue: false). What came for the reply meanwhile (`steer`) rides along the same way. A
  * subagent's calls are its own.
@@ -314,9 +300,9 @@ export const unreachableStep = (s: Pick<McpServerStatus, 'name' | 'status' | 'er
 })
 
 /**
- * Starts the given MCP servers in a Claude Code process that sends no message, so no model is
- * called, and waits until none is still connecting (or `timeoutMs` passes): how each one went, with
- * its tools. The process is closed afterwards, which stops the servers it started.
+ * Starts the given MCP servers in a query that sends no message, so no model is called, and waits
+ * until none is still connecting (or `timeoutMs` passes): how each one went, with its tools. The
+ * query is closed afterwards, which stops the servers it started.
  */
 export const probeMcp = async (query: QueryFn, options: Options, servers: Record<string, McpServerConfig>, timeoutMs = 45_000, pollMs = 300): Promise<McpServerStatus[]> => {
   let release = () => {}
@@ -334,10 +320,10 @@ export const probeMcp = async (query: QueryFn, options: Options, servers: Record
     } catch (e) {
       ended = e
     }
-    ended ??= new Error('Claude Code ended before the servers connected.')
+    ended ??= new Error('The query ended before the servers connected.')
   })()
   try {
-    if (typeof q.mcpServerStatus !== 'function') throw new Error("This version of Claude Code can't report MCP servers.")
+    if (typeof q.mcpServerStatus !== 'function') throw new Error("This agent runtime can't report MCP servers.")
     const until = Date.now() + timeoutMs
     let last: McpServerStatus[] = []
     for (;;) {
@@ -363,7 +349,7 @@ export interface AgentApi {
   readonly reply: (req: ReplyRequest, hooks: ReplyHooks, signal: AbortSignal) => Promise<ReplyResult>
   /** One short answer, no tools: a chat title, a memory read. */
   readonly ask: (req: AskRequest, signal: AbortSignal) => Promise<string>
-  /** Whether Claude Code still has this session's file to resume. */
+  /** Whether this session's file is still there to resume. */
   readonly hasSession: (id: string) => boolean
   /** Deletes the files of sessions no chat needs any more. */
   readonly forget: (ids: readonly string[]) => void
@@ -377,24 +363,18 @@ export interface AgentApi {
 
 export const makeAgent = (deps: AgentDeps): AgentApi => {
   const base = (auth: Auth): Options => ({
-    env: agentEnv(process.env, deps, auth),
+    credentials: auth.kind === 'apiKey' ? { kind: 'apiKey', key: auth.key } : { kind: 'chatgpt', token: deps.chatgptToken, ...(deps.chatgptInvalidate ? { invalidate: deps.chatgptInvalidate } : {}) },
     cwd: deps.cwd,
-    // None of the user's Claude Code settings, CLAUDE.md files, MCP servers or plugins.
-    settingSources: [],
-    strictMcpConfig: true,
-    // A title of its own stops Claude Code naming the session with a model call of its own.
-    title: 'Tomo',
-    ...(deps.executable ? { pathToClaudeCodeExecutable: deps.executable } : {}),
-    ...(deps.spawn ? { spawnClaudeCodeProcess: deps.spawn } : {})
+    sessionsDir: deps.sessionsDir,
+    clientApp: deps.clientApp,
+    ...(deps.fetch ? { fetch: deps.fetch } : {}),
+    ...(deps.baseURL ? { baseURL: deps.baseURL } : {}),
+    ...(deps.trackProcess ? { trackProcess: deps.trackProcess } : {})
   })
 
   const sessionFiles = (id: string) => {
-    const projects = join(deps.configDir, 'projects')
-    if (!existsSync(projects)) return []
-    return readdirSync(projects).flatMap((dir) => {
-      const file = join(projects, dir, `${id}.jsonl`)
-      return existsSync(file) ? [file] : []
-    })
+    const file = sessionFile(deps.sessionsDir, id)
+    return existsSync(file) ? [file] : []
   }
 
   const reply: AgentApi['reply'] = async (req, hooks, signal) => {
@@ -441,7 +421,7 @@ export const makeAgent = (deps: AgentDeps): AgentApi => {
     }
     const watch = req.watch?.(control) ?? null
     /**
-     * The user's own servers not known to be up yet. Claude Code connects to them while the reply
+     * The user's own servers not known to be up yet. The runtime connects to them while the reply
      * starts; one that fails gets a step line, so the user knows why its tools didn't come.
      */
     const unsettled = new Set<string>()
@@ -484,7 +464,7 @@ export const makeAgent = (deps: AgentDeps): AgentApi => {
         effort: req.effort,
         // Rendered on every request rather than kept from the first: a chat's instructions and
         // tools can change between turns.
-        systemPrompt: { type: 'custom', prompt: system, snapshot: false },
+        systemPrompt: { type: 'custom', prompt: system },
         // No built-in tools but what a tool set asks for, and ToolSearch to load the sets' tools.
         tools: modules.length > 0 ? ['ToolSearch', ...new Set(modules.flatMap((m) => m.builtins ?? []))] : [],
         mcpServers: Object.fromEntries(modules.map((m) => [m.name, m.server])),
@@ -505,7 +485,7 @@ export const makeAgent = (deps: AgentDeps): AgentApi => {
       const pendingCalls = new Set<string>()
       // A failure on a rate limit pauses the reply (services/Chat.ts) when no event said so already.
       let rejected = false
-      // How often Claude Code retried a failing API request (a 500, an overload) before giving up.
+      // How often the runtime retried a failing API request (a 500, an overload) before giving up.
       let retries = 0
       const limited = (said: string) => {
         if (rejected || (failure?.kind ?? kindOf(said)) !== 'rate_limit') return
@@ -588,7 +568,7 @@ export const makeAgent = (deps: AgentDeps): AgentApi => {
       const p = pausedResult(result)
       if (p) return p
       if (abort.signal.aborted) throw abortError()
-      if (!result) throw new AgentError(failure ? explain(failure, '', req.auth, req.model, retries) : 'Claude Code ended before the reply did.')
+      if (!result) throw new AgentError(failure ? explain(failure, '', req.auth, req.model, retries) : 'The reply ended before it finished.')
       const sessionCost = result.total_cost_usd
       const usage = usageOf(result, Math.max(0, sessionCost - req.session.baseCost), lastCall)
       if (result.subtype !== 'success' || result.is_error) {
@@ -618,7 +598,7 @@ export const makeAgent = (deps: AgentDeps): AgentApi => {
       const options: Options = {
         ...base(req.auth),
         model: req.model,
-        systemPrompt: { type: 'custom', prompt: req.system, snapshot: false },
+        systemPrompt: { type: 'custom', prompt: req.system },
         tools: [],
         persistSession: false,
         maxTurns: 1,
@@ -670,7 +650,7 @@ export const makeAgent = (deps: AgentDeps): AgentApi => {
       for (const id of ids)
         for (const file of sessionFiles(id)) {
           rmSync(file, { force: true })
-          // Claude Code keeps a session's subagent transcripts beside it.
+          // A session's subagent transcripts are kept beside it.
           rmSync(file.replace(/\.jsonl$/, ''), { recursive: true, force: true })
         }
     }

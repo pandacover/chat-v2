@@ -3,7 +3,7 @@
 // A bot is a persistent agent; one of them is the primary (Tomo), the one the user talks to. A job
 // is one piece of work handed off (to a worker, or to Tomo itself), which the user switches between
 // as they did chats. A thread is a `sessions` row: a job's thread (kind 'shared') is a chat as
-// before, with its branches, forks, Claude Code sessions and artifacts; each bot working on a job
+// before, with its branches, forks, agent sessions and artifacts; each bot working on a job
 // has a thread of its own on it (kind 'worker'). The primary's conversation is a session too (kind
 // 'primary'): everything the user says to Tomo is a turn there, marked with `via_session_id`, and
 // bots' reports and messages to the primary arrive in it as turns of their own. Before that, each
@@ -344,7 +344,7 @@ export const makeJobsDb = ({ all, one, run, transaction, getSession, createSessi
   }
 
 
-  /** Deletes a job and its threads; returns the files and Claude Code sessions nothing else needs. */
+  /** Deletes a job and its threads; returns the files and agent sessions nothing else needs. */
   const deleteJob = (id: string): { files: string[]; agentSessions: string[] } =>
     transaction(() => {
       const files: string[] = []
@@ -361,7 +361,7 @@ export const makeJobsDb = ({ all, one, run, transaction, getSession, createSessi
 
   /**
    * Takes a user turn and everything under it (its replies, and anything after) out of its thread.
-   * Returns the files and Claude Code sessions nothing else refers to.
+   * Returns the files and agent sessions nothing else refers to.
    */
   const removeTurn = (messageId: string): { files: string[]; agentSessions: string[] } =>
     transaction(() => {
@@ -391,7 +391,7 @@ export const makeJobsDb = ({ all, one, run, transaction, getSession, createSessi
 
   /**
    * New topic in the primary's conversation: a divider (agent/history.ts isTopicStart) after which
-   * its next reply starts a fresh Claude Code session. It goes after the reply on show, running or
+   * its next reply starts a fresh agent session. It goes after the reply on show, running or
    * not; turns waiting at the end for a reply (held while one ran) go after it, so they open the
    * new topic. `carry` is what the fresh session is handed (nothing yet). The conversation's memory
    * is read afresh too. Returns the divider, or null when there is nothing to divide (an empty

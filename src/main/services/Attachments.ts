@@ -65,7 +65,7 @@ const clock = (s: number) => {
 
 /**
  * How a video is put to the model: what it is, and how to see and hear it. The file itself isn't
- * sent (Claude doesn't take video); the video tools (agent/video.ts) give frames and a transcript.
+ * sent (the model doesn't take video); the video tools (agent/video.ts) give frames and a transcript.
  */
 export const describeVideo = (a: Pick<Attachment, 'id' | 'name' | 'size' | 'video'>): string => {
   const name = a.name.replace(/"/g, "'")
@@ -216,7 +216,7 @@ export class Attachments extends Context.Service<
               block = { type: 'image', source: { type: 'base64', media_type: image.mime as 'image/png', data: encoded } }
               chars = encoded.length
             } else if (a.kind === 'pdf') {
-              // Claude reads the PDF itself: its text, and its pages as images.
+              // The model reads the PDF itself: its text, and its pages as images.
               const encoded = data.toString('base64')
               block = { type: 'document', source: { type: 'base64', media_type: 'application/pdf', data: encoded }, title: a.name }
               chars = encoded.length

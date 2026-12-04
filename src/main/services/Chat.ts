@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { Cause, Context, Effect, Exit, FiberMap, Layer, Option, Semaphore } from 'effect'
 import { ARTIFACT_INSTRUCTIONS } from '@shared/artifacts'
 import { makeLineBuffer } from '@shared/lines'
-import { isClaudeModel } from '@shared/models'
+import { isOpenAIModel } from '@shared/models'
 import { stepLine, summarizeSteps } from '@shared/steps'
 import type { Bot, Effort, MemoryRun, Message, MessageStatus, NewAttachmentInput, Post, Session, SessionView, Settings, StreamEvent, Usage } from '@shared/types'
 import { type ConfigError, type DbError, InvalidInput, type MissingApiKey, type NotFound, ProviderError, errorMessage } from '../errors'
@@ -63,9 +63,9 @@ export const cleanTitle = (reply: string): string | null => {
   return title.trim() ? titleFrom(title) : null
 }
 
-/** The model a chat's new reply runs on: the chat's, unless that is one from before Claude; else its bot's. */
+/** The model a chat's new reply runs on: the chat's, unless that is one from before OpenAI (a Claude model); else its bot's. */
 const chatModel = (session: Session, settings: Settings | null, botModel: string | null) =>
-  isClaudeModel(session.model) ? session.model : isClaudeModel(botModel) ? botModel : (settings?.defaultModel ?? null)
+  isOpenAIModel(session.model) ? session.model : isOpenAIModel(botModel) ? botModel : (settings?.defaultModel ?? null)
 
 const EFFORT_ORDER: readonly Effort[] = ['low', 'medium', 'high', 'xhigh', 'max']
 /** The lower of two efforts. */
@@ -293,10 +293,10 @@ export class Chat extends Context.Service<
         broadcaster.send({ type: 'memory', sessionId, added: lastMemoryRun.added, removed: lastMemoryRun.removed })
       }
 
-      /** The Claude Code sign-in, or the API key Settings ask for. */
+      /** The ChatGPT sign-in, or the OpenAI API key Settings ask for. */
       const authFor = (settings: Settings): Effect.Effect<Auth, MissingApiKey | ConfigError> =>
         settings.auth === 'apiKey'
-          ? settingsStore.apiKey('anthropic').pipe(Effect.map((key): Auth => ({ kind: 'apiKey', key })))
+          ? settingsStore.apiKey('openai').pipe(Effect.map((key): Auth => ({ kind: 'apiKey', key })))
           : Effect.succeed({ kind: 'login' })
 
       const view = Effect.fn('Chat.view')(function* (sessionId: string) {
@@ -472,7 +472,7 @@ export class Chat extends Context.Service<
           const settings = yield* settingsStore.get
           const session = yield* db.require('Session', (d) => d.getSession(assistant.sessionId))
           const bot = yield* db.use((d) => d.botOf(session.id))
-          const runOn = isClaudeModel(assistant.model) ? assistant.model : isClaudeModel(bot.model) ? bot.model : settings.defaultModel
+          const runOn = isOpenAIModel(assistant.model) ? assistant.model : isOpenAIModel(bot.model) ? bot.model : settings.defaultModel
           model = runOn
           const auth = yield* authFor(settings)
           let lineage: readonly Message[] = yield* db.use((d) => d.lineage(assistant.parentId!))
@@ -588,7 +588,7 @@ export class Chat extends Context.Service<
                 hooks,
                 signal
               ),
-            catch: (e) => new ProviderError({ provider: 'Claude', message: errorMessage(e) })
+            catch: (e) => new ProviderError({ provider: 'OpenAI', message: errorMessage(e) })
           })
           runCost = result.usage?.cost ?? null
           if (result.usage) usage = sumUsage(usage, result.usage)
@@ -642,7 +642,7 @@ export class Chat extends Context.Service<
           const auth = yield* authFor(yield* settingsStore.get)
           return yield* Effect.tryPromise({
             try: (signal) => agent.ask({ model, system, prompt, auth }, signal),
-            catch: (e) => new ProviderError({ provider: 'Claude', message: errorMessage(e) })
+            catch: (e) => new ProviderError({ provider: 'OpenAI', message: errorMessage(e) })
           }).pipe(Effect.timeout(timeout))
         })
 
@@ -976,7 +976,7 @@ export class Chat extends Context.Service<
         const settings = await Effect.runPromise(settingsStore.get).catch(() => null)
         const model = judgeModel(found.primary.model ?? settings?.defaultModel)
         const leave = (why: string) => ({ approved: false as const, note: `${found.primary.name} left this one to you: ${why}` })
-        if (!model) return leave('it has no Claude model to decide with.')
+        if (!model) return leave('it has no OpenAI model to decide with.')
         const context = { name: found.primary.name, words: found.words, job: found.job, bot: found.bot.name, task: found.task }
         const answer = await Effect.runPromise(ask(model, deputyInstructions(found.primary.name), deputyPrompt(context, request), '45 seconds'), { signal })
           .then(parseDeputy)

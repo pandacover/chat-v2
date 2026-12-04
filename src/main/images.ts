@@ -3,7 +3,7 @@ import { nativeImage } from 'electron'
 import type { ShrinkImage } from './services/Attachments'
 
 /**
- * The longest edge an image goes to a model at. Claude scales anything larger down to about
+ * The longest edge an image goes to a model at. The models scale anything larger down to about
  * this itself, so more pixels cost upload time for nothing. A Retina screenshot is often three
  * times this.
  */

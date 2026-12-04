@@ -136,11 +136,12 @@ describe('settings', () => {
     })
   })
 
-  test("OpenRouter's models from before become Claude's; '' still turns titles and memory off", () => {
+  test("OpenRouter's and Claude's models from before become OpenAI's; '' still turns titles and memory off", () => {
+    expect(normalizeSettings({ defaultModel: 'claude-sonnet-5-5', titleModel: 'claude-haiku-5-5' })).toMatchObject({ defaultModel: DEFAULT_SETTINGS.defaultModel, titleModel: DEFAULT_SETTINGS.titleModel })
     const old = normalizeSettings({ defaultModel: 'deepseek/deepseek-v4.1-flash', titleModel: 'mistralai/mistral-nemo', memoryModel: '', pdfEngine: 'native', visionModel: 'x/y' })
     expect(old).toEqual({ ...DEFAULT_SETTINGS, memoryModel: '' })
-    expect(normalizeSettings({ defaultModel: 'claude-opus-5-5', titleModel: '', auth: 'apiKey', effort: 'max' })).toMatchObject({
-      defaultModel: 'claude-opus-5-5',
+    expect(normalizeSettings({ defaultModel: 'gpt-6.2-astra', titleModel: '', auth: 'apiKey', effort: 'max' })).toMatchObject({
+      defaultModel: 'gpt-6.2-astra',
       titleModel: '',
       auth: 'apiKey',
       effort: 'max'
@@ -302,7 +303,7 @@ describe('tool and API failures', () => {
     expect(failureLine('x'.repeat(300))!.length).toBe(160)
   })
 
-  test("an API error's status and message come out of Claude Code's wording", () => {
+  test("an API error's status and message come out of the runtime's wording", () => {
     expect(apiErrorOf('API Error: 500 {"type":"error","error":{"type":"api_error","message":"Internal server error"}}')).toEqual({ status: 500, message: 'Internal server error' })
     expect(apiErrorOf('API Error: 503 upstream connect error')).toEqual({ status: 503, message: 'upstream connect error' })
     expect(apiErrorOf('Something else')).toBeNull()

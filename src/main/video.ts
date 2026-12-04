@@ -1,4 +1,4 @@
-// Videos for models: their length and size, and stills from them. Claude can't watch a video, so it
+// Videos for models: their length and size, and stills from them. the models can't watch a video, so it
 // looks at frames.
 //
 // Probing runs here, in the main process: Mediabunny reads the container's headers (MP4, MOV, WebM,
@@ -17,7 +17,7 @@ import { WebContentsView, app, ipcMain } from 'electron'
 import type { VideoInfo } from '@shared/types'
 import type { GrabRequest, GrabResult } from '@shared/video'
 
-/** The longest edge a frame goes to a model at (Claude scales larger images down to about this). */
+/** The longest edge a frame goes to a model at (the models scale larger images down to about this). */
 export const FRAME_EDGE = 1024
 /** Codecs WebCodecs decodes here (HEVC only where the OS has a decoder). */
 const DECODABLE = new Set(['avc', 'hevc', 'vp8', 'vp9', 'av1'])

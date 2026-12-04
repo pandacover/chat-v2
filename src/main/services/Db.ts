@@ -112,10 +112,10 @@ export const MIGRATIONS: string[] = [
     text text not null,
     primary key (message_id, idx)
   ) without rowid;`,
-  // Mood boards are gone: they drew their sketches with image models, which Claude has none of.
+  // Mood boards are gone: they drew their sketches with image models, which the chat models have none of.
   `drop table boards;`,
-  // Where each reply is in Claude Code's sessions (see agent/history.ts): the session it wrote to,
-  // the last entry it wrote there, and Claude Code's running total for the session after it.
+  // Where each reply is in the agent's sessions (see agent/history.ts): the session it wrote to,
+  // the last entry it wrote there, and the agent runtime's running total for the session after it.
   `alter table messages add column agent_session text;
   alter table messages add column agent_uuid text;
   alter table messages add column agent_cost real;
@@ -271,9 +271,9 @@ export interface StoredAttachment extends Attachment {
   path: string
 }
 
-/** A message as an exported log has it (logExport.ts): where it ran in Claude Code, and its files on disk. */
+/** A message as an exported log has it (logExport.ts): where it ran in the agent runtime, and its files on disk. */
 export interface LoggedMessage extends Message {
-  /** The Claude Code session the reply ran in, and the last entry it wrote there. */
+  /** The agent session the reply ran in, and the last entry it wrote there. */
   agentSession: string | null
   agentUuid: string | null
   /** The conversation the user sent it to, when that isn't this thread (the primary's). */
@@ -654,7 +654,7 @@ export const makeDb = (file: string) => {
 
   const memory = makeMemoryStore({ all, one, run, transaction, exec: (sql) => db.exec(sql) })
 
-  /** Deletes a session; returns the attachment files and Claude Code sessions nothing else refers to. */
+  /** Deletes a session; returns the attachment files and agent sessions nothing else refers to. */
   const deleteSession = (id: string): { files: string[]; agentSessions: string[] } =>
     transaction(() => {
       const paths = all<{ path: string }>(
@@ -814,7 +814,7 @@ export const makeDb = (file: string) => {
     setModel: (messageId: string, model: string) => {
       run('update messages set model = ? where id = ?', model, messageId)
     },
-    /** Where a reply is in Claude Code's sessions, or null for a reply that never ran there. */
+    /** Where a reply is in the agent's sessions, or null for a reply that never ran there. */
     agentPoint: (messageId: string): { session: string; uuid: string | null } | null => {
       const row = one<{ agent_session: string | null; agent_uuid: string | null }>('select agent_session, agent_uuid from messages where id = ?', messageId)
       return row?.agent_session ? { session: row.agent_session, uuid: row.agent_uuid } : null

@@ -60,7 +60,7 @@ export const splitSteps = (content: string): Segment[] => {
   return out
 }
 
-/** Claude Code's own tools, which only computer use brings (its file and web search). */
+/** The agent runtime's own tools, which only computer use brings (its file and web search). */
 const COMPUTER_BUILTINS = new Set(['Read', 'Glob', 'Grep', 'Bash', 'WebSearch'])
 
 /** Whether a run of steps used the computer (its tools or the built-ins it brings) or only the browser. */

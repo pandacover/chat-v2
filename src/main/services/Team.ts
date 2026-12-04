@@ -2,7 +2,7 @@
 //
 // A job's shared thread is where bots talk, in the open: each task, message and report is a post
 // there, signed by its bot, which the primary and the user read. Each bot on a job also has a
-// thread of its own (kind 'worker'), its own Claude Code session: a post addressed to it lands
+// thread of its own (kind 'worker'), its own agent session: a post addressed to it lands
 // there as a turn and starts its reply, or is held while a reply of its runs and answered once that
 // ends (Chat.drain), so workers run long, in parallel, and the user can open any of them and steer
 // it. When a worker's reply ends, it goes back as a report to whoever wrote to it; a report (or a

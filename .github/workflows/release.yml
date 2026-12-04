@@ -106,7 +106,6 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - uses: oven-sh/setup-bun@v2
-      # The runner is Apple silicon, so bun installs the arm64 Claude Code binary the app ships.
       - run: bun install --frozen-lockfile
       - name: Set version
         run: npm pkg set version=${{ env.VERSION }}
@@ -123,7 +122,7 @@ jobs:
           # Only the identity named above, never another one found on the runner.
           CSC_IDENTITY_AUTO_DISCOVERY: false
       # Signed with the release certificate, with the designated requirement every version shares,
-      # and the Claude Code binary signed and working (scripts/ci-mac-verify.sh). The zip is checked
+      # and nothing outside app.asar (scripts/ci-mac-verify.sh). The zip is checked
       # too: it is what Squirrel.Mac installs.
       - name: Check the macOS signatures
         run: |

@@ -6,7 +6,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Effect, Layer } from 'effect'
-import type { McpServerStatus } from '@anthropic-ai/claude-agent-sdk'
+import type { McpServerStatus } from '../src/main/agent/runtime'
 import { joinCommandLine, mcpNameProblem, mcpVerdict, parseMcpImport, slugMcpName, splitCommandLine } from '../src/shared/mcp'
 import { type Step, isMcpRun, mcpServersOf, stepLine, summarizeSteps } from '../src/shared/steps'
 import { AppPaths } from '../src/main/services/AppPaths'
@@ -193,10 +193,10 @@ const server = (over: Partial<McpServer> = {}): McpServer => ({
 })
 
 describe('the tool set a reply gets', () => {
-  test("a started server doesn't inherit the Anthropic key unless its own env sets it; a URL server gets its headers", () => {
+  test("a started server doesn't inherit the OpenAI key unless its own env sets it; a URL server gets its headers", () => {
     const stdio = mcpConfig(server({ env: { TOKEN: 't' } }))
-    expect(stdio).toMatchObject({ type: 'stdio', command: 'npx', args: ['-y', 'issues-mcp'], env: { ANTHROPIC_API_KEY: '', TOKEN: 't' } })
-    expect(mcpConfig(server({ env: { ANTHROPIC_API_KEY: 'mine' } }))).toMatchObject({ env: { ANTHROPIC_API_KEY: 'mine' } })
+    expect(stdio).toMatchObject({ type: 'stdio', command: 'npx', args: ['-y', 'issues-mcp'], env: { OPENAI_API_KEY: '', TOKEN: 't' } })
+    expect(mcpConfig(server({ env: { OPENAI_API_KEY: 'mine' } }))).toMatchObject({ env: { OPENAI_API_KEY: 'mine' } })
     expect(mcpConfig(server({ transport: 'http', url: 'https://x.test/mcp', headers: { Authorization: 'Bearer t' } }))).toMatchObject({
       type: 'http',
       url: 'https://x.test/mcp',
@@ -307,12 +307,12 @@ describe('a reply with a server of the user’s', () => {
         }
       }
     )
-    const agent = makeAgent({ query: fake.query, configDir: join(dir, 'claude'), cwd: dir, clientApp: 'tomo/test' })
+    const agent = makeAgent({ query: fake.query, sessionsDir: join(dir, 'sessions'), chatgptToken: async () => 'chatgpt-token', cwd: dir, clientApp: 'tomo/test' })
     const s = server({ toolAccess: { comment: allow ? 'allow' : 'ask' }, access: 'allow' })
     const req: ReplyRequest = {
       sessionId: 's1',
       messageId: 'm1',
-      model: 'claude-sonnet-5-5',
+      model: 'gpt-6.2-sol',
       effort: 'medium',
       instructions: 'Be brief.',
       profile: '',
@@ -327,11 +327,10 @@ describe('a reply with a server of the user’s', () => {
     return { steps, options: fake.calls[0]!.options }
   }
 
-  test('Claude Code is given the server, its tools are allowed with the rest, and each call gets a step line', async () => {
+  test('the agent runtime is given the server, its tools are allowed with the rest, and each call gets a step line', async () => {
     const { steps, options } = await reply('connected', false)
-    expect(options.mcpServers?.issues).toMatchObject({ type: 'stdio', command: 'npx', env: { ANTHROPIC_API_KEY: '' } })
+    expect(options.mcpServers?.issues).toMatchObject({ type: 'stdio', command: 'npx', env: { OPENAI_API_KEY: '' } })
     expect(options.systemPrompt).toMatchObject({ prompt: expect.stringContaining('“issues” is an MCP server the user connected') })
-    expect(options.strictMcpConfig).toBe(true)
     expect(steps).toEqual([
       { tool: 'mcp', label: 'issues · list.issues', ok: true, detail: 'query: open bugs' },
       { tool: 'mcp', label: 'issues · comment', ok: true, detail: 'text: hi' }

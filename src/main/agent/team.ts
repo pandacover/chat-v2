@@ -21,12 +21,12 @@
 // Workers never open jobs and post only in the job they were given, so every job sits one level
 // under the primary. There are no side channels: everything bots say to each other is a post in
 // the job's shared thread, which the primary and the user read.
-import { createSdkMcpServer, tool } from '@anthropic-ai/claude-agent-sdk'
+import { createSdkMcpServer, tool } from './runtime'
 import { z } from 'zod'
 import type { Step } from '@shared/steps'
 import type { Bot, BotPatch, Effort } from '@shared/types'
 import { MODULES, RULE_IDS, RULE_ITEMS, type ModuleId, type RuleId, type Rules, type Verdict, cleanRules, ruleValue } from '@shared/rules'
-import { MODELS, isClaudeModel, modelName } from '@shared/models'
+import { MODELS, isOpenAIModel, modelName } from '@shared/models'
 import type { RunContext, ToolModuleFactory } from './module'
 
 /** What a tool call comes to: the text the model gets, and the step line the user sees. */
@@ -86,8 +86,8 @@ export const botPatchFrom = (input: BotInput, before: Bot | null): { patch: BotP
   if (input.model?.trim()) {
     const m = input.model.trim()
     const low = m.toLowerCase()
-    const id = MODELS.find((x) => x.id === m || x.name.toLowerCase() === low || x.name.split(' ')[0]!.toLowerCase() === low)?.id ?? m
-    if (!isClaudeModel(id)) return { error: `“${m}” isn't a Claude model. The models: ${MODELS.map((x) => `${x.name} (${x.id})`).join(', ')}.` }
+    const id = MODELS.find((x) => x.id === m || x.name.toLowerCase() === low || x.name.toLowerCase().split(' ').includes(low))?.id ?? m
+    if (!isOpenAIModel(id)) return { error: `“${m}” isn't an OpenAI model. The models: ${MODELS.map((x) => `${x.name} (${x.id})`).join(', ')}.` }
     patch.model = id
   }
   if (input.effort?.trim()) {
@@ -256,7 +256,7 @@ export const teamModule =
     // Making and changing bots: the primary, in its chat with the user, where the user approves.
     const botFields = {
       instructions: z.string().optional().describe('Its standing instructions (its system prompt). The first line says what it is for: the roster shows it'),
-      model: z.string().optional().describe(`A Claude model, by id or name: ${MODELS.map((m) => `${m.id} (${m.note})`).join('; ')}. Left out, the app's default`),
+      model: z.string().optional().describe(`An OpenAI model, by id or name: ${MODELS.map((m) => `${m.id} (${m.note})`).join('; ')}. Left out, the app's default`),
       effort: z.enum(EFFORTS).optional().describe('How long it thinks: low, medium (the usual), high, xhigh, max'),
       tools: z
         .array(z.string())

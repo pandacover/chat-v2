@@ -5,7 +5,7 @@
 // (main/agent/mcp.ts), and every call of its tools goes through the server's allow, ask or block.
 import type { Verdict } from './rules'
 
-/** How Claude Code reaches the server: a program it starts (stdio), or a URL. */
+/** How the agent runtime reaches the server: a program it starts (stdio), or a URL. */
 export type McpTransport = 'stdio' | 'http' | 'sse'
 
 export const MCP_TRANSPORTS: ReadonlyArray<{ id: McpTransport; label: string; hint: string }> = [
@@ -95,7 +95,7 @@ export interface McpImportResult {
 /** How many servers, pairs and tools may be kept. */
 export const MCP_LIMITS = { servers: 50, pairs: 50, note: 400, value: 8000, args: 100 } as const
 
-/** Names the app's own tool sets use, and Claude Code's. */
+/** Names the app's own tool sets use, and the agent runtime's. */
 export const RESERVED_MCP_NAMES: ReadonlySet<string> = new Set(['browser', 'computer', 'memory', 'notes', 'team', 'video', 'claude', 'ide', 'tomo', 'mcp'])
 
 const NAME = /^[a-z0-9][a-z0-9_-]{0,31}$/
@@ -122,7 +122,7 @@ export const mcpNameProblem = (name: string, taken: readonly string[]): string |
   return null
 }
 
-/** A tool's name as Claude Code puts it in mcp__<server>__<tool>. */
+/** A tool's name as the agent runtime puts it in mcp__<server>__<tool>. */
 export const mcpToolKey = (name: string) => name.replace(/[^a-zA-Z0-9_-]/g, '_')
 
 /** The verdict for a call of `tool` (its name after mcp__<server>__) on `server`. */
@@ -233,7 +233,7 @@ const entryOf = (name: string, raw: unknown): ImportEntry => {
 
 /**
  * Servers from JSON pasted in Settings, as MCP READMEs give them: {"mcpServers": {name: {...}}}
- * (Claude Desktop's and Claude Code's form), {"servers": {...}} (VS Code's), {name: {...}}, or one
+ * (Claude Desktop's form), {"servers": {...}} (VS Code's), {name: {...}}, or one
  * server's {command, args, env} / {type, url, headers}, named `fallbackName`.
  */
 export const parseMcpImport = (text: string, fallbackName = 'server'): ImportEntry[] | { error: string } => {

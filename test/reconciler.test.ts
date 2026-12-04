@@ -277,7 +277,7 @@ describe('a run', () => {
     let prompt = ''
     const result = await reconcileOnce({
       db,
-      modelName: 'claude-haiku-5-5',
+      modelName: 'gpt-6-luna',
       trigger: 'manual',
       now: () => NOW,
       model: async (req) => {
@@ -293,7 +293,7 @@ describe('a run', () => {
     expect(prompt).toContain('User: No comments in code, ever. I use Python 3.12.')
     expect(prompt).toContain('- decision: Kept it in Python.')
     expect(prompt).toContain('Summary: Invoice script: finished.')
-    expect(result.run).toMatchObject({ outcome: 'changed', trigger: 'manual', jobs: 1, dropped: 1, model: 'claude-haiku-5-5' })
+    expect(result.run).toMatchObject({ outcome: 'changed', trigger: 'manual', jobs: 1, dropped: 1, model: 'gpt-6-luna' })
     expect(result.run.changes).toEqual(['Merged 2 records in the profile into one', "Added to Tomo's playbook", 'Added to the profile'])
 
     const rev = db.memoryHistory()[0]!

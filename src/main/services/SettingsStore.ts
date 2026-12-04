@@ -1,6 +1,6 @@
 import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { Context, Effect, Layer } from 'effect'
-import { DEFAULT_MODEL, SMALL_MODEL, isClaudeModel } from '@shared/models'
+import { DEFAULT_MODEL, SMALL_MODEL, isOpenAIModel } from '@shared/models'
 import type { Effort, Settings, SettingsPatch, SettingsView } from '@shared/types'
 import { ConfigError, MissingApiKey, errorMessage } from '../errors'
 import { AppPaths } from './AppPaths'
@@ -22,20 +22,20 @@ const EFFORTS: readonly Effort[] = ['low', 'medium', 'high', 'xhigh', 'max']
 
 /**
  * Merges whatever is in config.json over the defaults. Values of the wrong type fall back to the
- * default, and keys the app doesn't know (OpenRouter's, from before) are dropped.
+ * default, and keys the app doesn't know (from earlier versions) are dropped.
  */
 export const normalizeSettings = (raw: unknown): Settings => {
   const input = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>
   const str = (k: keyof Settings, fallback: string) => (typeof input[k] === 'string' ? (input[k] as string) : fallback)
   const bool = (k: keyof Settings, fallback: boolean) => (typeof input[k] === 'boolean' ? (input[k] as boolean) : fallback)
-  // '' turns titles or memory off; a model that isn't Claude's (OpenRouter's) is replaced.
+  // '' turns titles or memory off; a model that isn't OpenAI's (Claude's, from before) is replaced.
   const optionalModel = (k: 'titleModel' | 'memoryModel') => {
     const v = str(k, DEFAULT_SETTINGS[k]).trim()
-    return v === '' || isClaudeModel(v) ? v : DEFAULT_SETTINGS[k]
+    return v === '' || isOpenAIModel(v) ? v : DEFAULT_SETTINGS[k]
   }
   const model = str('defaultModel', '').trim()
   return {
-    defaultModel: isClaudeModel(model) ? model : DEFAULT_SETTINGS.defaultModel,
+    defaultModel: isOpenAIModel(model) ? model : DEFAULT_SETTINGS.defaultModel,
     systemPrompt: str('systemPrompt', DEFAULT_SETTINGS.systemPrompt),
     effort: EFFORTS.find((e) => e === input.effort) ?? DEFAULT_SETTINGS.effort,
     auth: input.auth === 'apiKey' ? 'apiKey' : 'login',
@@ -54,11 +54,11 @@ export interface SecretCipher {
   decrypt(cipher: string): string
 }
 
-export type KeyName = 'anthropic' | 'elevenlabs'
+export type KeyName = 'openai' | 'elevenlabs'
 
-const KEY_NAMES: readonly KeyName[] = ['anthropic', 'elevenlabs']
-const ENV_KEYS: Record<KeyName, string> = { anthropic: 'ANTHROPIC_API_KEY', elevenlabs: 'ELEVENLABS_API_KEY' }
-const LABELS: Record<KeyName, string> = { anthropic: 'Anthropic', elevenlabs: 'ElevenLabs' }
+const KEY_NAMES: readonly KeyName[] = ['openai', 'elevenlabs']
+const ENV_KEYS: Record<KeyName, string> = { openai: 'OPENAI_API_KEY', elevenlabs: 'ELEVENLABS_API_KEY' }
+const LABELS: Record<KeyName, string> = { openai: 'OpenAI', elevenlabs: 'ElevenLabs' }
 
 const writeAtomic = (file: string, data: string) => {
   writeFileSync(`${file}.tmp`, data, 'utf8')
@@ -116,7 +116,9 @@ export class SettingsStore extends Context.Service<
           const secrets = yield* readSecrets
           return {
             settings,
-            hasAnthropicKey: resolveKey(secrets, 'anthropic') !== '',
+            hasOpenAIKey: resolveKey(secrets, 'openai') !== '',
+            // Filled in by whoever has the sign-in (ipc.ts): the store doesn't keep it.
+            chatgpt: null,
             hasElevenLabsKey: resolveKey(secrets, 'elevenlabs') !== '',
             configPath: paths.configFile
           } satisfies SettingsView
@@ -128,10 +130,10 @@ export class SettingsStore extends Context.Service<
             const next = normalizeSettings({ ...current, ...patch.settings })
             yield* attempt('Could not write config.json', () => writeAtomic(paths.configFile, configText(next)))
           }
-          if (patch.anthropicKey !== undefined || patch.elevenLabsKey !== undefined) {
+          if (patch.openaiKey !== undefined || patch.elevenLabsKey !== undefined) {
             const secrets = yield* readSecrets
             const next: Partial<Record<KeyName, string>> = { ...secrets }
-            if (patch.anthropicKey !== undefined) next.anthropic = patch.anthropicKey.trim()
+            if (patch.openaiKey !== undefined) next.openai = patch.openaiKey.trim()
             if (patch.elevenLabsKey !== undefined) next.elevenlabs = patch.elevenLabsKey.trim()
             yield* attempt('Could not write secrets.json', () => {
               const encrypted: Record<string, string> = {}

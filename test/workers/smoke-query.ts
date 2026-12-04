@@ -3,7 +3,7 @@
 // over "linger <ms>", and answers a bot's report in a line. A worker reads its task as commands
 // joined with " ; ": "ask <Bot> | <text>" (message, then the reply ends: the answer comes as the
 // next turn); anything else it just says. Each worker reply ends "<Name> done: <what its tools said>".
-import type { PermissionResult } from '@anthropic-ai/claude-agent-sdk'
+import type { PermissionResult } from '../../src/main/agent/runtime'
 import { fakeQuery, type Script } from '../fakeQuery'
 
 const systemOf = (o: { systemPrompt?: unknown }) => (o.systemPrompt as { prompt?: string } | undefined)?.prompt ?? ''

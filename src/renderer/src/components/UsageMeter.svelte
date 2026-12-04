@@ -1,8 +1,7 @@
 <script lang="ts">
-  // The usage meter at the foot of the sidebar: one quiet row with the fullest window of a Claude
-  // plan (or an API key's dollars this month), a paused reply or a warning when there is one.
+  // The usage meter at the foot of the sidebar: one quiet row with the fullest window of a plan (or an API key's dollars this month), a paused reply or a warning when there is one.
   // Hovering shows every window; a click opens Settings › Usage. Hidden until there is something
-  // to show. Nothing here asks for a budget: Anthropic's limits already ration usage.
+  // to show. Nothing here asks for a budget: the provider's limits already ration usage.
   import { onDestroy, onMount } from 'svelte'
   import { extraLine, formatMoney, formatPercent, fullest, noticeText, resetPhrase, tone, whenPhrase } from '@shared/usage'
   import { fade } from '@/lib/motion'
@@ -98,7 +97,7 @@
         <span>Last 7 days</span><span class="mono-stat !text-fg-2">{formatMoney(v.cost.week)}</span>
         <span>This month</span><span class="mono-stat !text-fg-2">{formatMoney(v.cost.month)}</span>
       </div>
-      <div class="mt-2 text-[11.5px] text-muted">As Claude Code estimates it at API prices. Set spend limits in the Anthropic Console.</div>
+      <div class="mt-2 text-[11.5px] text-muted">Estimated at API prices. Set spend limits in the OpenAI Platform.</div>
     {:else}
       <div class="font-medium text-fg">Plan usage{v.plan ? ` · ${v.plan[0]!.toUpperCase()}${v.plan.slice(1)}` : ''}</div>
       <div class="mt-2 flex flex-col gap-2">

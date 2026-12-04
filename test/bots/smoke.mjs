@@ -29,7 +29,7 @@ const bundle = spawnSync('bun', ['build', join(repo, 'test/bots/smoke-query.ts')
 if (bundle.status !== 0) throw new Error('bundling smoke-query failed')
 const data = join(work, 'data')
 mkdirSync(data)
-writeFileSync(join(data, 'config.json'), JSON.stringify({ titleModel: 'claude-haiku-5-5', memoryModel: '', systemPrompt: 'Old global instructions.', effort: 'high' }))
+writeFileSync(join(data, 'config.json'), JSON.stringify({ titleModel: 'gpt-6-luna', memoryModel: '', systemPrompt: 'Old global instructions.', effort: 'high' }))
 const seed = spawnSync('bun', [join(repo, 'test/bots/seed-old-db.ts'), join(data, 'chat.db')], { stdio: 'inherit', shell: true })
 if (seed.status !== 0) throw new Error('seeding failed')
 
