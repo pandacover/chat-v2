@@ -1,7 +1,7 @@
 // Surviving a bad network and a crash: a quiet stream is dropped, uploads are retried with time
 // limits, tool results are saved as each call ends and actions are marked before they start (so a
 // crash never tells the model an action that ran didn't), and a user's MCP server that exits is
-// started again. scripts/bench/faults.ts runs the same faults many times and measures them.
+// started again.
 import { afterEach, describe, expect, test } from 'bun:test'
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -201,7 +201,7 @@ describe("a user's MCP server that exits", () => {
       query({
         prompt: ask('ping twice'),
         options: opts(a.fetch, {
-          mcpServers: { flaky: { type: 'stdio', command: process.execPath, args: [resolve(import.meta.dir, '../scripts/bench/fault-mcp-server.ts')], env: { FAULT_MCP_STARTS: starts } } }
+          mcpServers: { flaky: { type: 'stdio', command: process.execPath, args: [resolve(import.meta.dir, './fault-mcp-server.ts')], env: { FAULT_MCP_STARTS: starts } } }
         })
       })
     )

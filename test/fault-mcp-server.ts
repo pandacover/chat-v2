@@ -1,6 +1,6 @@
-// A user's MCP server for the fault harness (faults.ts), over stdio. Its one read-only tool
+// A user's MCP server for network.test.ts, over stdio. Its one read-only tool
 // `ping` answers, and then the process exits shortly after, as a crashing server would. Each run
-// counts its start in the file named by FAULT_MCP_STARTS, so the harness can tell a reconnect happened.
+// counts its start in the file named by FAULT_MCP_STARTS, so the test can tell a reconnect happened.
 import { appendFileSync } from 'node:fs'
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
