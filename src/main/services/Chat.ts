@@ -5,7 +5,7 @@ import { makeLineBuffer } from '@shared/lines'
 import { isOpenAIModel } from '@shared/models'
 import { stepLine, summarizeSteps } from '@shared/steps'
 import type { Bot, Effort, MemoryRun, Message, MessageStatus, NewAttachmentInput, PathNode, Post, Session, SessionView, Settings, StreamEvent, Usage } from '@shared/types'
-import { type ConfigError, type DbError, InvalidInput, type MissingApiKey, type NotFound, ProviderError, errorMessage } from '../errors'
+import { type ConfigError, type DbError, InvalidInput, type MissingApiKey, type NotFound, ProviderError, errorMessage, quiet } from '../errors'
 import { WRITING_GUIDELINES } from '../guidelines'
 import { chatNote, jobsBlock, jobsNote, selfJobNote } from '../jobs'
 import { MEMORY_INSTRUCTIONS, askedQuestion, memoryPrompt, memorySource, parseMemoryReply, profileBlock } from '../memory'
@@ -92,6 +92,25 @@ const sumUsage = (a: Usage | null, b: Usage): Usage =>
     : b
 
 type ChatError = DbError | NotFound | InvalidInput
+
+/** The ChatGPT sign-in, or the OpenAI API key Settings ask for. */
+const authWith =
+  (settingsStore: SettingsStore['Service']) =>
+  (settings: Settings): Effect.Effect<Auth, MissingApiKey | ConfigError> =>
+    settings.auth === 'apiKey'
+      ? settingsStore.apiKey('openai').pipe(Effect.map((key): Auth => ({ kind: 'apiKey', key })))
+      : Effect.succeed({ kind: 'login' })
+
+/** A one-off question to a small model (a title, a memory read, a job summary), with the app's sign-in. */
+export const askWith =
+  (settingsStore: SettingsStore['Service'], agent: Agent['Service']) => (model: string, system: string, prompt: string, timeout: `${number} seconds`) =>
+    Effect.gen(function* () {
+      const auth = yield* authWith(settingsStore)(yield* settingsStore.get)
+      return yield* Effect.tryPromise({
+        try: (signal) => agent.ask({ model, system, prompt, auth }, signal),
+        catch: (e) => new ProviderError({ provider: 'OpenAI', message: errorMessage(e) })
+      }).pipe(Effect.timeout(timeout))
+    })
 
 /**
  * Whether a thread's active path ends with turns nothing answered yet: a user turn (the user's or a
@@ -324,11 +343,7 @@ export class Chat extends Context.Service<
         broadcaster.send({ type: 'memory', sessionId, added: lastMemoryRun.added, removed: lastMemoryRun.removed })
       }
 
-      /** The ChatGPT sign-in, or the OpenAI API key Settings ask for. */
-      const authFor = (settings: Settings): Effect.Effect<Auth, MissingApiKey | ConfigError> =>
-        settings.auth === 'apiKey'
-          ? settingsStore.apiKey('openai').pipe(Effect.map((key): Auth => ({ kind: 'apiKey', key })))
-          : Effect.succeed({ kind: 'login' })
+      const authFor = authWith(settingsStore)
 
       const view = Effect.fn('Chat.view')(function* (sessionId: string) {
         const session = yield* db.require('Session', (d) => d.getSession(sessionId))
@@ -694,15 +709,7 @@ export class Chat extends Context.Service<
           yield* FiberMap.run(generations, assistant.id, generate(assistant, partial, carry, pausedFor, opening), { onlyIfMissing: true })
         })
 
-      /** A one-off question to a small model (a title, a memory read), with the chat's sign-in. */
-      const ask = (model: string, system: string, prompt: string, timeout: `${number} seconds`) =>
-        Effect.gen(function* () {
-          const auth = yield* authFor(yield* settingsStore.get)
-          return yield* Effect.tryPromise({
-            try: (signal) => agent.ask({ model, system, prompt, auth }, signal),
-            catch: (e) => new ProviderError({ provider: 'OpenAI', message: errorMessage(e) })
-          }).pipe(Effect.timeout(timeout))
-        })
+      const ask = askWith(settingsStore, agent)
 
       /**
        * Asks the title model to name a new chat. `placeholder` is the title it has meanwhile
@@ -942,11 +949,7 @@ export class Chat extends Context.Service<
        */
       const afterEnd = (sessionId: string, status: MessageStatus): Effect.Effect<void> =>
         status === 'complete' || status === 'paused' || status === 'error'
-          ? drain(sessionId).pipe(
-              Effect.catchCause((cause) =>
-                Cause.hasInterruptsOnly(cause) ? Effect.void : Effect.logWarning(`Answering held messages failed: ${errorMessage(Cause.squash(cause))}`)
-              )
-            )
+          ? drain(sessionId).pipe(quiet('Answering held messages failed', undefined))
           : Effect.void
 
       // Editing never mutates history: it adds a sibling user turn, creating a branch.

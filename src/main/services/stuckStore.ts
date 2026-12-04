@@ -3,6 +3,7 @@
 // of every pause for being stuck, with what tuning the thresholds reads from it. Kept out of Db.ts
 // so that file only gains the migration and one line.
 import type { Sql } from './sql'
+import type { makeMemoryStore } from './memoryStore'
 import type { Signal } from '../agent/stuck'
 import type { Closer, Pause, ProgressNote } from '../agent/watch'
 
@@ -116,13 +117,7 @@ export const pauseTuning = (pauses: readonly Pick<StuckPause, 'signal' | 'create
     .sort((a, b) => b.pauses - a.pauses || a.signal.localeCompare(b.signal))
 }
 
-/** memoryStore.writeCheckpointNote. */
-type WriteCheckpoint = (
-  jobId: string,
-  note: { title: string; text: string },
-  origin: { sessionId: string | null; note: string | null },
-  opts: { prefix: string; keep: number }
-) => unknown
+type WriteCheckpoint = ReturnType<typeof makeMemoryStore>['writeCheckpointNote']
 
 export const stuckStore = (run: Sql['run'], all: Sql['all'], writeCheckpoint: WriteCheckpoint) => {
   const stuckPauses = (limit = 500): StuckPause[] =>

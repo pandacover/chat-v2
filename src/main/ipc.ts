@@ -73,6 +73,7 @@ const mcpInput = (v: unknown): McpServerInput => {
 
 /** The settings view with who is signed in with ChatGPT, which the settings store doesn't keep. */
 const withAccount = (view: SettingsView) => ChatGpt.use((c) => Effect.sync((): SettingsView => ({ ...view, chatgpt: c.account() })))
+const settingsView = SettingsStore.use((s) => s.view).pipe(Effect.flatMap(withAccount))
 
 type Handler = (...args: any[]) => Effect.Effect<unknown, { readonly _tag: string; readonly message: string }, MainServices>
 
@@ -86,6 +87,13 @@ const rect = (v: unknown): Rect | undefined => {
   return r && [r.x, r.y, r.width, r.height].every((n) => typeof n === 'number') ? (r as Rect) : undefined
 }
 const stamp = () => new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')
+
+/** Asks where to save a file, over the window in front; null when the user cancels. */
+const saveDialog = async (options: Electron.SaveDialogOptions): Promise<string | null> => {
+  const win = BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0]
+  const result = win ? await dialog.showSaveDialog(win, options) : await dialog.showSaveDialog(options)
+  return result.canceled || !result.filePath ? null : result.filePath
+}
 
 /** Writes a browser recording to Videos/Tomo and returns its path. */
 const saveRecording = (data: ArrayBuffer) => {
@@ -126,8 +134,10 @@ const memoryView = Effect.gen(function* () {
   })
 })
 
+const dbUse = <A>(f: (d: DbApi) => A) => Db.use((db) => db.use(f))
+
 /** Runs a change to memory made in Settings, then returns the new state. */
-const editMemory = (f: (d: DbApi) => unknown) => Db.use((db) => db.use(f)).pipe(Effect.andThen(memoryView))
+const editMemory = (f: (d: DbApi) => unknown) => dbUse(f).pipe(Effect.andThen(memoryView))
 
 /**
  * macOS asks for the microphone once and remembers the answer. Asking before the window opens
@@ -149,8 +159,8 @@ export const pinWindow = (win: BrowserWindow, on: boolean) => {
 }
 
 const handlers: Record<string, Handler> = {
-  'sessions:list': () => Db.use((db) => db.use((d) => d.listSessions())),
-  'sessions:markRead': (id) => Db.use((db) => db.use((d) => d.markRead(str(id, 'id')))),
+  'sessions:list': () => dbUse((d) => d.listSessions()),
+  'sessions:markRead': (id) => dbUse((d) => d.markRead(str(id, 'id'))),
   // A new job's thread, owned by the primary bot.
   'sessions:create': () =>
     Effect.gen(function* () {
@@ -192,10 +202,7 @@ const handlers: Record<string, Handler> = {
       const file = yield* Effect.promise(async () => {
         // CHAT_V2_EXPORT_DIR (tests only): saves there without asking.
         if (process.env.CHAT_V2_EXPORT_DIR) return join(process.env.CHAT_V2_EXPORT_DIR, logFileName(title, new Date()))
-        const win = BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0]
-        const options = { title: 'Export log', defaultPath: join(app.getPath('downloads'), logFileName(title, new Date())), filters: [{ name: 'Zip archive', extensions: ['zip'] }] }
-        const result = win ? await dialog.showSaveDialog(win, options) : await dialog.showSaveDialog(options)
-        return result.canceled || !result.filePath ? null : result.filePath
+        return saveDialog({ title: 'Export log', defaultPath: join(app.getPath('downloads'), logFileName(title, new Date())), filters: [{ name: 'Zip archive', extensions: ['zip'] }] })
       })
       if (!file) return null
       const about = { version: app.getVersion(), platform: process.platform, arch: process.arch, os: `${os.type()} ${os.release()}`, electron: process.versions.electron ?? null }
@@ -214,24 +221,24 @@ const handlers: Record<string, Handler> = {
       return yield* (yield* Chat).view(fork.id)
     }),
 
-  'bots:list': () => Db.use((db) => db.use((d) => d.listBots())),
-  'bots:update': (id, patch) => Db.use((db) => db.use((d) => (d.updateBot(str(id, 'id'), botPatch(patch)), d.listBots()))),
+  'bots:list': () => dbUse((d) => d.listBots()),
+  'bots:update': (id, patch) => dbUse((d) => (d.updateBot(str(id, 'id'), botPatch(patch)), d.listBots())),
   'bots:create': (patch) => Team.use((t) => t.createBot(botPatch(patch))),
   'bots:remove': (id) => Team.use((t) => t.removeBot(str(id, 'id'))),
   'bots:setPrimary': (id) => Team.use((t) => t.setPrimary(str(id, 'id'))),
   'bots:presence': () => Team.use((t) => t.presence),
 
-  'jobs:list': () => Db.use((db) => db.use((d) => d.listJobs())),
+  'jobs:list': () => dbUse((d) => d.listJobs()),
   'jobs:primary': () => Jobs.use((j) => j.primary),
   'jobs:send': (input) =>
     Jobs.use((j) => j.send({ text: str(input.text, 'text'), attachmentIds: ids(input.attachmentIds) })),
   'jobs:newTopic': () => Jobs.use((j) => j.newTopic),
   'jobs:setStatus': (id, status) => Jobs.use((j) => j.setStatus(str(id, 'id'), status === 'done' ? 'done' : 'open')),
   'jobs:detail': (id) => Team.use((t) => t.detail(str(id, 'id'))),
-  'jobs:rename': (id, title) => Db.use((db) => db.use((d) => d.renameJob(str(id, 'id'), str(title, 'title').trim() || NEW_SESSION_TITLE))),
+  'jobs:rename': (id, title) => dbUse((d) => d.renameJob(str(id, 'id'), str(title, 'title').trim() || NEW_SESSION_TITLE)),
   'jobs:remove': (id) => Jobs.use((j) => j.remove(str(id, 'id'))),
   // The user takes approvals back from Tomo on a job (Tomo turns it on only when they tell it to).
-  'jobs:stopApproving': (id) => Db.use((db) => db.use((d) => d.setJobApprover(str(id, 'id'), null))),
+  'jobs:stopApproving': (id) => dbUse((d) => d.setJobApprover(str(id, 'id'), null)),
 
   'schedules:list': (filter) => {
     const f = (filter && typeof filter === 'object' ? filter : {}) as Record<string, unknown>
@@ -244,7 +251,7 @@ const handlers: Record<string, Handler> = {
   'memory:edit': (id, fact) =>
     editMemory((d) => d.changeMemory({ add: [], update: [{ id: int(id, 'id'), fact: typedFact(fact) }], remove: [] }, { kind: 'edited' })),
   'memory:purge': (id) => editMemory((d) => d.purgeRecord(int(id, 'id'))),
-  'memory:versions': (id) => Db.use((db) => db.use((d) => d.recordVersions(int(id, 'id')))),
+  'memory:versions': (id) => dbUse((d) => d.recordVersions(int(id, 'id'))),
   'memory:clear': () => editMemory((d) => d.clearMemory()),
   'memory:restore': (rev) => editMemory((d) => d.restoreMemory(int(rev, 'rev'))),
   'memory:reconcile': () => Reconciler.use((r) => r.runNow).pipe(Effect.andThen(memoryView)),
@@ -308,16 +315,13 @@ const handlers: Record<string, Handler> = {
       const fileName = str(name, 'name').replace(/[\\/:*?"<>|]+/g, '-')
       const where = file.mime.startsWith('image/') ? 'pictures' : 'downloads'
       return yield* Effect.promise(async () => {
-        const win = BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0]
-        const options = { defaultPath: join(app.getPath(where), fileName) }
-        const result = win ? await dialog.showSaveDialog(win, options) : await dialog.showSaveDialog(options)
-        if (result.canceled || !result.filePath) return null
-        writeFileSync(result.filePath, file.data)
-        return result.filePath
+        const path = await saveDialog({ defaultPath: join(app.getPath(where), fileName) })
+        if (path) writeFileSync(path, file.data)
+        return path
       })
     }),
   'attachments:setAnalysis': (id, analysis: AudioAnalysis) =>
-    Db.use((db) => db.use((d) => d.setAnalysis(str(id, 'id'), analysis))),
+    dbUse((d) => d.setAnalysis(str(id, 'id'), analysis)),
 
   'mcp:list': () => McpStore.use((m) => m.list),
   'mcp:create': (input) => McpStore.use((m) => m.create(mcpInput(input))),
@@ -338,7 +342,7 @@ const handlers: Record<string, Handler> = {
       yield* Effect.promise(() => shell.openPath(store.file))
     }),
 
-  'settings:get': () => SettingsStore.use((s) => s.view).pipe(Effect.flatMap(withAccount)),
+  'settings:get': () => settingsView,
   'settings:update': (patch: SettingsPatch) =>
     SettingsStore.use((s) => s.update(patch)).pipe(
       Effect.flatMap(withAccount),
@@ -349,17 +353,9 @@ const handlers: Record<string, Handler> = {
       )
     ),
   // Sign in with ChatGPT: opens the sign-in page in the browser and waits for it to come back.
-  'chatgpt:signIn': () =>
-    Effect.gen(function* () {
-      yield* (yield* ChatGpt).signIn
-      return yield* SettingsStore.use((s) => s.view).pipe(Effect.flatMap(withAccount))
-    }),
+  'chatgpt:signIn': () => ChatGpt.use((c) => c.signIn).pipe(Effect.andThen(settingsView)),
   'chatgpt:cancel': () => ChatGpt.use((c) => Effect.sync(() => c.cancel())),
-  'chatgpt:signOut': () =>
-    Effect.gen(function* () {
-      yield* (yield* ChatGpt).signOut
-      return yield* SettingsStore.use((s) => s.view).pipe(Effect.flatMap(withAccount))
-    }),
+  'chatgpt:signOut': () => ChatGpt.use((c) => c.signOut).pipe(Effect.andThen(settingsView)),
   'settings:openConfigFile': () =>
     Effect.gen(function* () {
       const view = yield* (yield* SettingsStore).view

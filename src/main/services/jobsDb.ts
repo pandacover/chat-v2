@@ -254,6 +254,22 @@ export const makeJobsDb = ({ all, one, run, transaction, unreferenced, getSessio
     return row?.job_id ? getJob(row.job_id) : undefined
   }
 
+  /** A new open job's row; returns its id. */
+  const insertJob = (title: string, ownerBotId: string, parentJobId: string | null): string => {
+    const id = randomUUID()
+    const now = Date.now()
+    run(
+      `insert into jobs (id, title, status, owner_bot_id, parent_job_id, created_at, updated_at) values (?, ?, 'open', ?, ?, ?, ?)`,
+      id,
+      title,
+      ownerBotId,
+      parentJobId,
+      now,
+      now
+    )
+    return id
+  }
+
   /**
    * A new job and its shared thread, owned by `botId`. The thread is answered by `threadBotId`
    * (the owner, unless said otherwise: a job handed to a worker keeps the primary on its thread).
@@ -265,17 +281,7 @@ export const makeJobsDb = ({ all, one, run, transaction, unreferenced, getSessio
     threadBotId?: string
   }): { job: Job; thread: Session } =>
     transaction(() => {
-      const id = randomUUID()
-      const now = Date.now()
-      run(
-        `insert into jobs (id, title, status, owner_bot_id, parent_job_id, created_at, updated_at) values (?, ?, 'open', ?, ?, ?, ?)`,
-        id,
-        input.title,
-        input.botId,
-        input.parentJobId ?? null,
-        now,
-        now
-      )
+      const id = insertJob(input.title, input.botId, input.parentJobId ?? null)
       const thread = createSession({ title: input.title, model: null, systemPrompt: null, forkedFromSessionId: null })
       run(`update sessions set job_id = ?, bot_id = ?, kind = 'shared' where id = ?`, id, input.threadBotId ?? input.botId, thread.id)
       return { job: getJob(id)!, thread: getSession(thread.id)! }
@@ -675,17 +681,7 @@ export const makeJobsDb = ({ all, one, run, transaction, unreferenced, getSessio
         const source = getSession(sessionId)!
         const fork = forkSession(sessionId, messageId)
         const parent = source.jobId ? getJob(source.jobId) : undefined
-        const id = randomUUID()
-        const now = Date.now()
-        run(
-          `insert into jobs (id, title, status, owner_bot_id, parent_job_id, created_at, updated_at) values (?, ?, 'open', ?, ?, ?, ?)`,
-          id,
-          fork.title,
-          source.botId ?? primaryBot().id,
-          parent?.id ?? null,
-          now,
-          now
-        )
+        const id = insertJob(fork.title, source.botId ?? primaryBot().id, parent?.id ?? null)
         const bot = source.botId ?? primaryBot().id
         run(`update sessions set job_id = ?, bot_id = ?, kind = 'shared' where id = ?`, id, bot, fork.id)
         // The copies were made before the fork had a bot to sign them with.

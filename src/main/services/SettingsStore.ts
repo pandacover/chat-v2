@@ -61,7 +61,8 @@ const KEY_NAMES: readonly KeyName[] = ['openai', 'elevenlabs']
 const ENV_KEYS: Record<KeyName, string> = { openai: 'OPENAI_API_KEY', elevenlabs: 'ELEVENLABS_API_KEY' }
 const LABELS: Record<KeyName, string> = { openai: 'OpenAI', elevenlabs: 'ElevenLabs' }
 
-const writeAtomic = (file: string, data: string) => {
+/** Writes a file whole or not at all: a crash mid-write leaves the old one. */
+export const writeAtomic = (file: string, data: string) => {
   writeFileSync(`${file}.tmp`, data, 'utf8')
   renameSync(`${file}.tmp`, file)
 }

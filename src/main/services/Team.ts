@@ -24,12 +24,12 @@
 // The primary makes and changes workers too (create_bot, edit_bot), in its chat with the user, and
 // only once the user approves the card that says exactly what the change sets. It never changes
 // itself: that stays the user's, in Settings.
-import { Cause, Context, Effect, Layer, Option } from 'effect'
+import { Context, Effect, Layer, Option } from 'effect'
 import { parseContent } from '@shared/artifacts'
 import { splitSteps } from '@shared/steps'
 import { RULE_ITEMS } from '@shared/rules'
 import type { Bot, BotPatch, Job, JobDetail, Message, Post, Presence, Session } from '@shared/types'
-import { type DbError, InvalidInput, type NotFound, errorMessage } from '../errors'
+import { type DbError, InvalidInput, type NotFound, quiet } from '../errors'
 import { ComputerUse, decideMode } from '../computer'
 import { exceeds } from '../agent/rules'
 import { bouncing } from '../agent/stuck'
@@ -79,7 +79,16 @@ export const presenceOf = (input: {
     })
   )
 
-const same = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase()
+/** Two names the same but for case and spaces at the ends. */
+export const same = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase()
+export const findBot = (bots: readonly Bot[], name: string) => bots.find((b) => b.id === name || same(b.name, name)) ?? null
+
+/** The job a call is about: the one named (by id, or by title), else the one the reply is on. */
+export const jobFor = (d: DbApi, ctx: RunContext, thread: string | undefined): Job | null => {
+  if (!thread?.trim()) return ctx.jobId ? (d.getJob(ctx.jobId) ?? null) : null
+  const t = thread.trim()
+  return d.getJob(t) ?? d.listJobs().find((j) => same(j.title, t)) ?? null
+}
 
 /** What a due schedule delivers (Team.wake). */
 export interface WakeInput {
@@ -186,15 +195,7 @@ export class Team extends Context.Service<
        */
       const asking = new Set<string>()
 
-      const findBot = (bots: readonly Bot[], name: string) => bots.find((b) => b.id === name || same(b.name, name)) ?? null
       const nameList = (bots: readonly Bot[]) => bots.map((b) => b.name).join(', ')
-
-      /** The job a call is about: the one named (by id, or by title), else the one the reply is on. */
-      const jobFor = (d: DbApi, ctx: RunContext, thread: string | undefined): Job | null => {
-        if (!thread?.trim()) return ctx.jobId ? (d.getJob(ctx.jobId) ?? null) : null
-        const t = thread.trim()
-        return d.getJob(t) ?? d.listJobs().find((j) => same(j.title, t)) ?? null
-      }
 
       const fail = (text: string): TeamResult => ({ ok: false, text, step: null })
 
@@ -583,9 +584,7 @@ export class Team extends Context.Service<
             changed(job.threadId, back)
           }
           pushPresence()
-        }).pipe(
-          Effect.catchCause((cause) => (Cause.hasInterruptsOnly(cause) ? Effect.void : Effect.logWarning(`A worker's report failed: ${errorMessage(Cause.squash(cause))}`)))
-        )
+        }).pipe(quiet("A worker's report failed", undefined))
       const offEnd = chat.onReplyEnd(({ messageId, status, limited }) => void Effect.runFork(report(messageId, status, limited)))
       yield* Effect.addFinalizer(() => Effect.sync(offEnd))
 
