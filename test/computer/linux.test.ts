@@ -247,7 +247,9 @@ describe.skipIf(!live)('linux platform on a live display', () => {
     owner = xterm('cu-owner')
     await waitFor(async () => (await p().windows()).filter((w) => w.title.startsWith('cu-')).length === 3)
     await waitFor(() => spawnSync('wmctrl', ['-l']).stdout.toString().includes('cu-owner'))
-  })
+    // Four xterms starting on a fresh display, then two waits of up to 5 s each: bun's default 5 s
+    // for a hook can run out first on a slow runner, before either wait can say what it waited for.
+  }, 20_000)
 
   afterAll(() => {
     for (const pr of procs) pr.kill()
