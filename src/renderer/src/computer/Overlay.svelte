@@ -124,16 +124,9 @@
   $effect(() => {
     const settled = () => report()
     const moving = () => follow()
-    addEventListener('transitionrun', moving)
-    addEventListener('animationstart', moving)
-    addEventListener('transitionend', settled)
-    addEventListener('animationend', settled)
-    return () => {
-      removeEventListener('transitionrun', moving)
-      removeEventListener('animationstart', moving)
-      removeEventListener('transitionend', settled)
-      removeEventListener('animationend', settled)
-    }
+    const on = [['transitionrun', moving], ['animationstart', moving], ['transitionend', settled], ['animationend', settled]] as const
+    for (const [type, f] of on) addEventListener(type, f)
+    return () => on.forEach(([type, f]) => removeEventListener(type, f))
   })
 
   const ondown = (e: PointerEvent) => {

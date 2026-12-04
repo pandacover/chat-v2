@@ -50,14 +50,8 @@ const CAPTURE_MS = 10_000
 const FOLLOW_MS = 60
 
 const captureDisplay = async (d: Display): Promise<Bitmap> => {
-  const size = {
-    width: Math.round(d.bounds.width * d.scaleFactor),
-    height: Math.round(d.bounds.height * d.scaleFactor)
-  }
-  const sources = await desktopCapturer.getSources({
-    types: ['screen'],
-    thumbnailSize: size
-  })
+  const size = { width: Math.round(d.bounds.width * d.scaleFactor), height: Math.round(d.bounds.height * d.scaleFactor) }
+  const sources = await desktopCapturer.getSources({ types: ['screen'], thumbnailSize: size })
   const source = sources.find((s) => s.display_id === String(d.id)) ?? (sources.length === 1 ? sources[0] : undefined)
   if (!source || source.thumbnail.isEmpty()) throw new Error("Couldn't capture the screen")
   const img = source.thumbnail
@@ -77,6 +71,7 @@ const crop = (b: Bitmap, r: { x: number; y: number; width: number; height: numbe
 
 const stamp = () => new Date().toTimeString().slice(0, 8).replace(/:/g, '')
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
+const message = (e: unknown) => (e instanceof Error ? e.message : String(e))
 
 /** The platform's input space: physical pixels on Windows, DIPs (points) elsewhere, as overlay.ts has it. */
 const inputRect = (d: Display) => (process.platform === 'win32' ? screen.dipToScreenRect(null, d.bounds) : d.bounds)
@@ -84,15 +79,7 @@ const inputRect = (d: Display) => (process.platform === 'win32' ? screen.dipToSc
 const describeDisplays = (): Array<PointDisplay & { id: number }> => {
   const primary = screen.getPrimaryDisplay().id
   const all = [...screen.getAllDisplays()].sort((a, b) => a.bounds.x - b.bounds.x || a.bounds.y - b.bounds.y)
-  return all.map((d, i) => ({
-    id: d.id,
-    bounds: d.bounds,
-    input: inputRect(d),
-    scaleFactor: d.scaleFactor,
-    primary: d.id === primary,
-    index: i + 1,
-    count: all.length
-  }))
+  return all.map((d, i) => ({ id: d.id, bounds: d.bounds, input: inputRect(d), scaleFactor: d.scaleFactor, primary: d.id === primary, index: i + 1, count: all.length }))
 }
 
 const label = (c: NonNullable<PointHit['control']>) => {
@@ -217,15 +204,7 @@ export const makePointer = (o: PointerOptions) => {
 
   const displayInfo = (d: Display) => {
     const all = describeDisplays()
-    return {
-      all,
-      info: all.find((x) => x.id === d.id) ?? {
-        ...all[0]!,
-        bounds: d.bounds,
-        input: inputRect(d),
-        scaleFactor: d.scaleFactor
-      }
-    }
+    return { all, info: all.find((x) => x.id === d.id) ?? { ...all[0]!, bounds: d.bounds, input: inputRect(d), scaleFactor: d.scaleFactor } }
   }
 
   // Hover: one look at a time, and only the latest point waits.
@@ -247,11 +226,7 @@ export const makePointer = (o: PointerOptions) => {
       const hit = await orAfter(p.pointAt(input.x, input.y, HOVER_BUDGET_MS), HOVER_BUDGET_MS + GRACE_MS, null).catch(() => null)
       if (session !== s || s.dragging) return
       const c = hit?.control ?? null
-      const reply: OverlayPointHit = {
-        x: at.x,
-        y: at.y,
-        control: c ? { rect: inputToDip(info, c), label: label(c) } : null
-      }
+      const reply: OverlayPointHit = { x: at.x, y: at.y, control: c ? { rect: inputToDip(info, c), label: label(c) } : null }
       send('computer-overlay:point-hit', reply)
     } finally {
       looking = false
@@ -272,12 +247,7 @@ export const makePointer = (o: PointerOptions) => {
     // The overlay goes first, so the capture shows the screen as the user saw it.
     end(s)
     try {
-      const at = mark.rect
-        ? {
-            x: mark.rect.x + mark.rect.width / 2,
-            y: mark.rect.y + mark.rect.height / 2
-          }
-        : mark.point
+      const at = mark.rect ? { x: mark.rect.x + mark.rect.width / 2, y: mark.rect.y + mark.rect.height / 2 } : mark.point
       const inputAt = dipToInput(info, { ...at, width: 0, height: 0 })
       const picking = p?.pointAt ? orAfter(p.pointAt(inputAt.x, inputAt.y, FINISH_BUDGET_MS), FINISH_BUDGET_MS + GRACE_MS, null).catch(() => null) : Promise.resolve(null)
       await sleep(headless ? 0 : 160)
@@ -298,44 +268,15 @@ export const makePointer = (o: PointerOptions) => {
       let error: string | undefined
       if (shot.ok) {
         const k = shot.b.width / info.bounds.width
-        const part = crop(shot.b, {
-          x: area.x * k,
-          y: area.y * k,
-          width: area.width * k,
-          height: area.height * k
-        })
-        const local = (r: { x: number; y: number; width: number; height: number }) => ({
-          x: (r.x - area.x) * k,
-          y: (r.y - area.y) * k,
-          width: r.width * k,
-          height: r.height * k
-        })
-        drawMark(
-          part.bgra,
-          part.width,
-          part.height,
-          {
-            box: mark.rect ? local(mark.rect) : control ? local(control) : null,
-            point: mark.rect
-              ? null
-              : {
-                  x: (mark.point.x - area.x) * k,
-                  y: (mark.point.y - area.y) * k
-                }
-          },
-          k
-        )
+        const part = crop(shot.b, { x: area.x * k, y: area.y * k, width: area.width * k, height: area.height * k })
+        const local = (r: { x: number; y: number; width: number; height: number }) => ({ x: (r.x - area.x) * k, y: (r.y - area.y) * k, width: r.width * k, height: r.height * k })
+        const box = mark.rect ? local(mark.rect) : control ? local(control) : null
+        drawMark(part.bgra, part.width, part.height, { box, point: mark.rect ? null : { x: (mark.point.x - area.x) * k, y: (mark.point.y - area.y) * k } }, k)
         const png = nativeImage
           .createFromBitmap(Buffer.from(part.bgra.buffer, part.bgra.byteOffset, part.bgra.byteLength), { width: part.width, height: part.height })
           .toPNG()
-        out.push(
-          await o.attach({
-            name: `${name}.png`,
-            mime: 'image/png',
-            data: png.buffer.slice(png.byteOffset, png.byteOffset + png.byteLength) as ArrayBuffer
-          })
-        )
-      } else error = `Couldn't capture the screen, so only the coordinates were added: ${shot.e instanceof Error ? shot.e.message : String(shot.e)}`
+        out.push(await o.attach({ name: `${name}.png`, mime: 'image/png', data: png.buffer.slice(png.byteOffset, png.byteOffset + png.byteLength) as ArrayBuffer }))
+      } else error = `Couldn't capture the screen, so only the coordinates were added: ${message(shot.e)}`
       const note = describePoint({
         image: shot.ok ? `${name}.png` : 'No image',
         platform: p?.name ?? 'windows',
@@ -346,20 +287,10 @@ export const makePointer = (o: PointerOptions) => {
         crop: dipToInput(info, area),
         hit
       })
-      out.push(
-        await o.attach({
-          name: `${name}.md`,
-          mime: 'text/markdown',
-          data: new TextEncoder().encode(note).buffer as ArrayBuffer
-        })
-      )
+      out.push(await o.attach({ name: `${name}.md`, mime: 'text/markdown', data: new TextEncoder().encode(note).buffer as ArrayBuffer }))
       o.tell({ active: false, attachments: out, ...(error ? { error } : {}) })
     } catch (e) {
-      o.tell({
-        active: false,
-        attachments: [],
-        error: `Couldn't add the mark: ${e instanceof Error ? e.message : String(e)}`
-      })
+      o.tell({ active: false, attachments: [], error: `Couldn't add the mark: ${message(e)}` })
     } finally {
       saving = false
       restore(s, true)
@@ -388,11 +319,7 @@ export const makePointer = (o: PointerOptions) => {
     try {
       start('overlay')
     } catch (e) {
-      o.tell({
-        active: false,
-        attachments: [],
-        error: e instanceof Error ? e.message : String(e)
-      })
+      o.tell({ active: false, attachments: [], error: message(e) })
     }
   })
   // The chat's Point button and shortcut. Answered as the app's other calls are (IpcResult).
@@ -400,13 +327,7 @@ export const makePointer = (o: PointerOptions) => {
     try {
       return { ok: true, value: toggle('chat') }
     } catch (e) {
-      return {
-        ok: false,
-        error: {
-          tag: 'PointError',
-          message: e instanceof Error ? e.message : String(e)
-        }
-      }
+      return { ok: false, error: { tag: 'PointError', message: message(e) } }
     }
   })
 
@@ -416,10 +337,7 @@ export const makePointer = (o: PointerOptions) => {
     active: () => session !== null,
     dispose: () => {
       if (session) end(session)
-      ipcMain.removeAllListeners('computer-overlay:point-hover')
-      ipcMain.removeAllListeners('computer-overlay:point-dragging')
-      ipcMain.removeAllListeners('computer-overlay:point-done')
-      ipcMain.removeAllListeners('computer-overlay:point-cancel')
+      for (const c of ['hover', 'dragging', 'done', 'cancel']) ipcMain.removeAllListeners(`computer-overlay:point-${c}`)
       ipcMain.removeHandler('computer:point')
     }
   }

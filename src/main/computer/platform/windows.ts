@@ -2,9 +2,9 @@ import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
-import { basename, extname, join } from 'node:path'
+import { join } from 'node:path'
 import { HOST_CS, HOST_PS1 } from './hostSource'
-import type { FileHit, FocusedControl, Platform, PointHit, ScreenRect, SearchQuery, Screenshot, UiElement, WindowInfo } from './types'
+import { type FocusedControl, type Platform, type PointHit, type ScreenRect, type SearchQuery, type Screenshot, type UiElement, type WindowInfo, fileHit } from './types'
 
 interface HostWindow {
   title: string
@@ -331,18 +331,14 @@ export const makeWindowsPlatform = (opts: {
     },
     search: async (q) => {
       const rows = await call<Array<Record<string, unknown>>>('sql', { query: buildSearchSql(q) })
-      return rows.map((r): FileHit => {
-        const path = String(r['SYSTEM.ITEMPATHDISPLAY'] ?? '')
-        const folder = r['SYSTEM.ITEMTYPE'] === 'Directory'
-        return {
-          path,
-          name: basename(path),
-          kind: folder ? 'folder' : 'file',
-          ext: folder ? '' : extname(path).slice(1).toLowerCase(),
-          modified: (r['SYSTEM.DATEMODIFIED'] as string | null) ?? null,
-          size: folder ? null : ((r['SYSTEM.SIZE'] as number | null) ?? null)
-        }
-      })
+      return rows.map((r) =>
+        fileHit(
+          String(r['SYSTEM.ITEMPATHDISPLAY'] ?? ''),
+          r['SYSTEM.ITEMTYPE'] === 'Directory',
+          (r['SYSTEM.DATEMODIFIED'] as string | null) ?? null,
+          (r['SYSTEM.SIZE'] as number | null) ?? null
+        )
+      )
     },
     open: async (target) => void (await call('open', { target })),
     reveal: async (path) => void (await call('reveal', { path })),

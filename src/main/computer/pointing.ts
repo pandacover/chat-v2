@@ -38,11 +38,7 @@ export interface ShotFrame {
 
 const fit = (screen: ScreenRect, pixelWidth = screen.width): ShotFrame => {
   const imageWidth = Math.min(SHOT_WIDTH, pixelWidth)
-  return {
-    screen,
-    imageWidth,
-    imageHeight: Math.round((screen.height * imageWidth) / screen.width)
-  }
+  return { screen, imageWidth, imageHeight: Math.round((screen.height * imageWidth) / screen.width) }
 }
 
 /**
@@ -64,47 +60,21 @@ export const frameFor = (platform: 'windows' | 'macos' | 'linux', d: PointDispla
 export const toImage = (f: ShotFrame, r: ScreenRect): ScreenRect => {
   const k = f.imageWidth / f.screen.width
   const ky = f.imageHeight / f.screen.height
-  return {
-    x: Math.round((r.x - f.screen.x) * k),
-    y: Math.round((r.y - f.screen.y) * ky),
-    width: Math.round(r.width * k),
-    height: Math.round(r.height * ky)
-  }
+  return { x: Math.round((r.x - f.screen.x) * k), y: Math.round((r.y - f.screen.y) * ky), width: Math.round(r.width * k), height: Math.round(r.height * ky) }
 }
 
 /** DIPs relative to the display, to input space. */
 export const dipToInput = (d: PointDisplay, r: ScreenRect): ScreenRect => {
   const kx = d.input.width / d.bounds.width
   const ky = d.input.height / d.bounds.height
-  return {
-    x: Math.round(d.input.x + r.x * kx),
-    y: Math.round(d.input.y + r.y * ky),
-    width: Math.round(r.width * kx),
-    height: Math.round(r.height * ky)
-  }
+  return { x: Math.round(d.input.x + r.x * kx), y: Math.round(d.input.y + r.y * ky), width: Math.round(r.width * kx), height: Math.round(r.height * ky) }
 }
 
 /** Input space to DIPs relative to the display. */
 export const inputToDip = (d: PointDisplay, r: ScreenRect): ScreenRect => {
   const kx = d.bounds.width / d.input.width
   const ky = d.bounds.height / d.input.height
-  return {
-    x: (r.x - d.input.x) * kx,
-    y: (r.y - d.input.y) * ky,
-    width: r.width * kx,
-    height: r.height * ky
-  }
-}
-
-const clampRect = (r: ScreenRect, w: number, h: number): ScreenRect => {
-  const x = Math.max(0, Math.min(r.x, w))
-  const y = Math.max(0, Math.min(r.y, h))
-  return {
-    x,
-    y,
-    width: Math.max(1, Math.min(r.x + r.width, w) - x),
-    height: Math.max(1, Math.min(r.y + r.height, h) - y)
-  }
+  return { x: (r.x - d.input.x) * kx, y: (r.y - d.input.y) * ky, width: r.width * kx, height: r.height * ky }
 }
 
 /**
@@ -116,30 +86,21 @@ export const cropFor = (mark: PointMark, control: ScreenRect | null, size: { wid
   const target = mark.rect ?? control
   const pad = target ? Math.max(32, Math.round(Math.max(target.width, target.height) * 0.25)) : 0
   let r = target
-    ? {
-        x: target.x - pad,
-        y: target.y - pad,
-        width: target.width + pad * 2,
-        height: target.height + pad * 2
-      }
+    ? { x: target.x - pad, y: target.y - pad, width: target.width + pad * 2, height: target.height + pad * 2 }
     : { x: mark.point.x - 240, y: mark.point.y - 150, width: 480, height: 300 }
   const minW = Math.min(360, size.width)
   const minH = Math.min(220, size.height)
   if (r.width < minW) r = { ...r, x: r.x - (minW - r.width) / 2, width: minW }
   if (r.height < minH) r = { ...r, y: r.y - (minH - r.height) / 2, height: minH }
   // Slide back onto the display before trimming, so a mark near an edge keeps its room.
-  r = {
-    ...r,
-    x: Math.max(0, Math.min(r.x, size.width - r.width)),
-    y: Math.max(0, Math.min(r.y, size.height - r.height))
-  }
-  const c = clampRect(r, size.width, size.height)
-  return {
-    x: Math.round(c.x),
-    y: Math.round(c.y),
-    width: Math.round(c.width),
-    height: Math.round(c.height)
-  }
+  const sx = Math.max(0, Math.min(r.x, size.width - r.width))
+  const sy = Math.max(0, Math.min(r.y, size.height - r.height))
+  // Then trimmed to the display.
+  const x = Math.max(0, Math.min(sx, size.width))
+  const y = Math.max(0, Math.min(sy, size.height))
+  const width = Math.max(1, Math.min(sx + r.width, size.width) - x)
+  const height = Math.max(1, Math.min(sy + r.height, size.height) - y)
+  return { x: Math.round(x), y: Math.round(y), width: Math.round(width), height: Math.round(height) }
 }
 
 /** The mark's colour: the app's accent (app.css, light theme), as BGRA. */
@@ -211,10 +172,7 @@ export const drawMark = (bgra: Uint8Array, width: number, height: number, shape:
 
 const xy = (p: Pt) => `${Math.round(p.x)}, ${Math.round(p.y)}`
 const box = (r: ScreenRect) => `${xy(r)} to ${xy({ x: r.x + r.width, y: r.y + r.height })}`
-const centre = (r: ScreenRect): Pt => ({
-  x: r.x + r.width / 2,
-  y: r.y + r.height / 2
-})
+const centre = (r: ScreenRect): Pt => ({ x: r.x + r.width / 2, y: r.y + r.height / 2 })
 const quote = (s: string) => `"${s.replace(/\s+/g, ' ').trim().slice(0, 80)}"`
 
 /**

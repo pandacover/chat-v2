@@ -25,11 +25,8 @@
   --cu-ease: cubic-bezier(0.16, 1, 0.3, 1);
   --cu-fast: 120ms;
   --cu-enter: 220ms;
-  --cu-exit: 160ms;
   --cu-morph: 280ms;
   --cu-glide: 420ms;
-  /* Floating things only: a low, wide shadow and a hairline, never a glow. */
-  --cu-float: 0 1px 2px rgb(0 0 0 / 0.18), 0 18px 40px -18px rgb(0 0 0 / 0.55);
 
   /* Component tokens, chat context (the app's theme tokens). */
   --cu-fg: var(--fg);
@@ -155,13 +152,6 @@
   height: 26px;
   padding: 0 10px;
   font-size: 12px;
-}
-.cu-btn.icon {
-  width: 28px;
-  padding: 0;
-}
-.cu-btn.small.icon {
-  width: 24px;
 }
 
 /*

@@ -21,7 +21,7 @@ export { builtinStep, isReadOnlyCommand, BUILTIN_TOOLS } from './policy'
 export { modeTag, teachAnswer } from './prompt'
 export { decideMode, handsOver } from './intent'
 export { MAX_TASK_READS, MAX_TASK_TOOLS, STOPPED_TEXT, type Mode } from './tools'
-export type { Waiting, TeachOutcome, ApprovalKind, Deputy, DeputyRequest } from './interaction'
+export type { Waiting } from './interaction'
 export type { Platform } from './platform/types'
 
 /** Fast models think little on each click-and-look step; the thorough one a bit more. */
@@ -408,9 +408,7 @@ const make = (o: ComputerUseOptions): ComputerUseApi => {
     supported: p !== null,
     module,
     ask: approval,
-    setDeputy: (d) => {
-      deputy = d
-    },
+    setDeputy: (d) => void (deputy = d),
     stop,
     stopReply: stopOne,
     userTurn,

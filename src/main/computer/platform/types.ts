@@ -1,6 +1,7 @@
 // Everything computer use can do to the computer. Coordinates are in the platform's input space:
 // physical pixels on Windows (the host is per-monitor DPI aware), points on macOS, X screen pixels on Linux. Screenshots
 // report the screen rect they cover so the model's image coordinates can be mapped back.
+import { basename, extname } from 'node:path'
 
 export interface ScreenRect {
   x: number
@@ -85,6 +86,19 @@ export interface FileHit {
   modified: string | null
   size: number | null
 }
+
+/** A search hit at `path`; a folder has no extension or size. */
+export const fileHit = (path: string, folder: boolean, modified: string | null, size: number | null): FileHit => ({
+  path,
+  name: basename(path),
+  kind: folder ? 'folder' : 'file',
+  ext: folder ? '' : extname(path).slice(1).toLowerCase(),
+  modified,
+  size: folder ? null : size
+})
+
+/** The parts of a key combo split on "+", where "+" alone and a trailing "++" press the plus key. */
+export const comboParts = (s: string): string[] => (s === '+' ? ['+'] : s.endsWith('++') ? [...s.slice(0, -2).split('+'), '+'] : s.split('+'))
 
 /** What is under a point the user marked: the app window, and the control there if there is one. */
 export interface PointHit {
