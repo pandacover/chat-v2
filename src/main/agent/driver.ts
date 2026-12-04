@@ -7,6 +7,7 @@
 // are; the model loads the ones it needs. The runtime keeps each chat's history in session files
 // (in this app's data folder), and the next turn resumes the session of the reply it answers (see
 // history.ts).
+import { orAfter } from '../bounded'
 import { existsSync, readdirSync, rmSync } from 'node:fs'
 import { join, relative } from 'node:path'
 import type { CanUseTool, FetchFn, HookCallback, HookJSONOutput, McpServerConfig, McpServerStatus, Options, SDKAssistantMessageError, SDKMessage, SDKResultMessage, SDKUserMessage } from './runtime'
@@ -30,6 +31,9 @@ export type PromptBlock =
 
 export type Auth = { kind: 'login' } | { kind: 'apiKey'; key: string }
 
+/** How long a reply waits for its tool sets' cleanup (`end`) before it ends anyway. */
+export const MODULE_END_MS = 10_000
+
 export interface AgentDeps {
   query: QueryFn
   /** Where the runtime keeps sessions, one `<id>.jsonl` each. */
@@ -51,6 +55,8 @@ export interface AgentDeps {
   trackProcess?: Options['trackProcess']
   /** The Responses API's base URL (default: OPENAI_BASE_URL, or OpenAI's). */
   baseURL?: string
+  /** How long a reply waits for its tool sets to clean up once it ends (default MODULE_END_MS). */
+  moduleEndMs?: number
 }
 
 /** Which session a reply runs in. */
@@ -583,7 +589,10 @@ export const makeAgent = (deps: AgentDeps): AgentApi => {
       watch?.end()
       // The tool sets' signal: the reply has ended, however it ended.
       abort.abort()
-      await Promise.allSettled(modules.map((m) => m.end?.()))
+      // A cleanup that stalls (a page that never answers) can't keep the reply from ending: its
+      // thread would hold every later message, and Stop couldn't end it either.
+      const cleaned = await orAfter(Promise.allSettled(modules.map((m) => m.end?.())), deps.moduleEndMs ?? MODULE_END_MS, 'stalled' as const)
+      if (cleaned === 'stalled') console.warn(`A tool set's cleanup took over ${deps.moduleEndMs ?? MODULE_END_MS} ms; the reply ended without waiting for it.`)
     }
   }
 
@@ -591,6 +600,7 @@ export const makeAgent = (deps: AgentDeps): AgentApi => {
     const abort = new AbortController()
     const stop = () => abort.abort()
     signal.addEventListener('abort', stop)
+    if (signal.aborted) stop()
     try {
       let text = ''
       let result: SDKResultMessage | null = null

@@ -16,6 +16,7 @@ import { SettingsStore } from '../src/main/services/SettingsStore'
 import { Agent } from '../src/main/agent/driver'
 import { ComputerUse, noOverlay } from '../src/main/computer'
 import { type Script, fakeQuery } from './fakeQuery'
+import { createSdkMcpServer } from '../src/main/agent/runtime'
 
 setDefaultTimeout(20_000)
 
@@ -39,6 +40,8 @@ export const chatSetup = (
     onEvent?: (e: StreamEvent, run: Run, fork: (eff: Effect.Effect<unknown, unknown, Chat | Db>) => void) => void
     /** Changes the database every service sees (to make a write fail). */
     wrapDb?: (api: DbApi) => DbApi
+    /** Overrides for the agent driver's deps. */
+    agent?: { moduleEndMs?: number }
   } = {}
 ) => {
   const dir = mkdtempSync(join(tmpdir(), 'tomo-deadlock-'))
@@ -61,7 +64,7 @@ export const chatSetup = (
       ).pipe(Layer.provide(rawDb))
     : rawDb
   const base = Layer.mergeAll(db, SettingsStore.layer({ encrypt: (s) => s, decrypt: (s) => s }).pipe(Layer.provide(paths)), paths)
-  const agent = Agent.layer({ query: fake.query, sessionsDir: join(dir, 'sessions'), chatgptToken: async () => 'chatgpt-token', cwd: dir, clientApp: 'tomo/test' })
+  const agent = Agent.layer({ query: fake.query, sessionsDir: join(dir, 'sessions'), chatgptToken: async () => 'chatgpt-token', cwd: dir, clientApp: 'tomo/test', ...opts.agent })
   const computer = ComputerUse.layer({ platform: null, overlay: noOverlay, remember: async () => {} })
   const providers = Layer.mergeAll(agent, Attachments.layer, computer).pipe(Layer.provideMerge(base))
   let runtime: ManagedRuntime.ManagedRuntime<Chat | Db, unknown>
@@ -215,6 +218,34 @@ describe('a reply that ends', () => {
     await t.run(Chat.use((c) => c.send({ sessionId: session.id, parentId: session.rootId, text: 'Hi', attachmentIds: [] })))
     await t.until(() => heard.length === 1, 'the second listener')
     expect(heard).toEqual(['complete'])
+  })
+  test('a tool set whose cleanup never returns does not keep its reply from ending', async () => {
+    const t = chatSetup(
+      async function* (turn) {
+        yield* turn.text('ok')
+        yield turn.result()
+      },
+      { agent: { moduleEndMs: 100 } }
+    )
+    await t.run(
+      Chat.use((c) =>
+        Effect.sync(() =>
+          c.provideTools(() => [
+            () => ({
+              name: 'stuck',
+              instructions: '',
+              server: createSdkMcpServer({ name: 'stuck', version: '1', tools: [] }),
+              // A page that never answers its release, say.
+              end: () => new Promise<void>(() => {})
+            })
+          ])
+        )
+      )
+    )
+    const session = await t.newSession()
+    const view = await t.run(Chat.use((c) => c.send({ sessionId: session.id, parentId: session.rootId, text: 'Hi', attachmentIds: [] })))
+    const id = view.path.at(-1)!.message.id
+    await t.until(async () => (await t.d((x) => x.getMessage(id)!.status)) === 'complete', 'the reply to end', 3000)
   })
 })
 
