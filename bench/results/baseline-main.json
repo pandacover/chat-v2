@@ -1,0 +1,200 @@
+{
+  "label": "baseline-main",
+  "commit": "e51a195f670a840a1577568da3a3baac4642b9db",
+  "date": "2026-12-04T10:22:08.868Z",
+  "machine": {
+    "platform": "linux",
+    "release": "6.18.44-fc-v1252",
+    "cpus": 4,
+    "cpu": "Intel(R) Xeon(R) Processor @ 2.30GHz",
+    "memoryGb": 15.7
+  },
+  "versions": {
+    "node": "v22.23.5",
+    "bun": "1.4.4",
+    "electron": "44.7.2"
+  },
+  "tests": {
+    "ms": 33250.4,
+    "pass": 498,
+    "fail": 0,
+    "skip": 26,
+    "ok": true
+  },
+  "typecheck": {
+    "ms": 9984.5,
+    "ok": true
+  },
+  "build": {
+    "ms": 2173.4,
+    "outMb": 8,
+    "mainKb": 2597.8,
+    "preloadKb": 7.4,
+    "rendererMb": 5.5
+  },
+  "package": {
+    "ok": true,
+    "ms": 5390.6,
+    "target": "linux dir",
+    "appMb": 642.2,
+    "asarMb": 12.6,
+    "asarUnpackedMb": 355.6,
+    "unpackedModules": [
+      {
+        "name": "@anthropic-ai/claude-agent-sdk-linux-x64",
+        "mb": 355.6
+      }
+    ]
+  },
+  "startup": {
+    "firstWindowMs": {
+      "median": 424,
+      "min": 389,
+      "max": 437,
+      "runs": [
+        402,
+        389,
+        437,
+        424,
+        435
+      ]
+    },
+    "pageLoadedMs": {
+      "median": 424,
+      "min": 397,
+      "max": 444,
+      "runs": [
+        403,
+        397,
+        437,
+        424,
+        444
+      ]
+    },
+    "composerReadyMs": {
+      "median": 512,
+      "min": 471,
+      "max": 526,
+      "runs": [
+        489,
+        471,
+        512,
+        526,
+        526
+      ]
+    },
+    "idleMemoryMb": {
+      "median": 709.6,
+      "min": 707.5,
+      "max": 710.5,
+      "runs": [
+        709.1,
+        707.5,
+        710.5,
+        709.7,
+        709.6
+      ]
+    },
+    "idleMainMemoryMb": {
+      "median": 201.5,
+      "min": 200.8,
+      "max": 203.4,
+      "runs": [
+        201.5,
+        203.4,
+        203.4,
+        200.8,
+        200.8
+      ]
+    },
+    "idleMainHeapMb": {
+      "median": 16.2,
+      "min": 16.2,
+      "max": 17.3,
+      "runs": [
+        16.2,
+        16.2,
+        16.2,
+        17.3,
+        16.2
+      ]
+    },
+    "processes": 6
+  },
+  "messages": {
+    "api": "anthropic",
+    "firstMessage": {
+      "total": 486,
+      "before": 401,
+      "after": 84,
+      "modelRequests": 1,
+      "api": "anthropic"
+    },
+    "totalMs": {
+      "median": 477,
+      "min": 422,
+      "max": 502,
+      "runs": [
+        463,
+        455,
+        473,
+        422,
+        481,
+        502,
+        477,
+        484,
+        490
+      ]
+    },
+    "beforeModelMs": {
+      "median": 402,
+      "min": 361,
+      "max": 437,
+      "runs": [
+        391,
+        381,
+        402,
+        361,
+        407,
+        437,
+        407,
+        400,
+        419
+      ]
+    },
+    "afterModelMs": {
+      "median": 71,
+      "min": 60,
+      "max": 83,
+      "runs": [
+        72,
+        74,
+        71,
+        60,
+        73,
+        64,
+        69,
+        83,
+        71
+      ]
+    },
+    "modelRequestsPerMessage": 1,
+    "memoryAfterMb": {
+      "totalMb": 749.3,
+      "mainMb": 216.8,
+      "processes": 6
+    }
+  },
+  "sqlite": {
+    "ok": true,
+    "chats": 50,
+    "messages": 4000,
+    "lines": 40000,
+    "writeMs": 1351.38,
+    "perMessageWriteUs": 337.85,
+    "perLineWriteUs": 33.78,
+    "loadChatPathMs": 0.44,
+    "loadLineageMs": 0.34,
+    "listChatsMs": 1.83
+  }
+}
