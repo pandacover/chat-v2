@@ -530,78 +530,22 @@
 </section>
 
 <style>
-  /* As SettingsPage's: frosted panes on the frosted modal. */
-  .group-card {
-    margin-bottom: 16px;
-    border-radius: var(--r-card);
-    background: var(--glass-bg);
-    box-shadow:
-      inset 0 1px 0 var(--glass-edge),
-      0 0 0 1px var(--glass-ring),
-      var(--shadow-sm);
-  }
-  .srow {
-    display: flex;
-    align-items: center;
-    gap: 24px;
-    padding: 13px 16px;
-    border-top: 1px solid var(--line);
-  }
-  .srow:first-child,
-  .server:first-child > .srow:first-child {
-    border-top: 0;
-  }
   .server + .server {
     border-top: 1px solid var(--line);
-  }
-  .server > .srow:first-child {
-    border-top: 0;
   }
   /* An open server's details sit a shade in from its row. */
   .panel {
     background: color-mix(in srgb, var(--wash) 45%, transparent);
     border-top: 1px solid var(--line);
   }
-  .panel > .srow:first-child {
-    border-top: 0;
-  }
   .server.expanded:last-child .panel {
     border-radius: 0 0 var(--r-card) var(--r-card);
   }
-  .l {
-    display: block;
-    flex: 1;
-    min-width: 0;
-  }
-  .l :global(b) {
-    display: block;
-    font-weight: 500;
-  }
-  .l > span {
-    display: block;
-    margin-top: 1px;
-    font-size: 12.5px;
-    color: var(--fg-3);
-  }
   .rrow {
-    display: flex;
-    align-items: center;
-    gap: 20px;
-    padding: 7px 16px 7px 16px;
+    padding: 7px 16px;
   }
   .rrow:last-of-type {
     padding-bottom: 11px;
-  }
-  .verdicts :global(button) {
-    display: inline-flex;
-    align-items: center;
-    gap: 4px;
-    height: 24px;
-    padding: 0 10px;
-    font-size: 12px;
-  }
-  .verdicts :global(button.block[aria-checked='true']) {
-    color: var(--danger);
   }
   /* The status of a server, on the corner of its icon. */
   .dot {

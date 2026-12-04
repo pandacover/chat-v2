@@ -108,7 +108,7 @@ const loadDrafts = (): Array<[string, Draft]> => {
 }
 
 /** The new chat has no title yet; its draft's first line stands in. */
-export const draftTitle = (text: string) => {
+const draftTitle = (text: string) => {
   // The start is enough for 60 characters: a pasted draft can be megabytes. (Only a start that is
   // mostly whitespace inside the text could make the title shorter than the whole would.)
   const line = text.trimStart().slice(0, 400).replace(/\s+/g, ' ').trim()
@@ -426,10 +426,6 @@ class AppState {
 
   openBrowser() {
     this.openTab({ kind: 'browser' })
-  }
-
-  closeBrowser() {
-    this.closeTab('browser')
   }
 
   selectTab(key: string) {
@@ -1163,14 +1159,19 @@ class AppState {
     return this.currentBot?.id ?? null
   }
 
-  async edit(messageId: string, text: string, attachmentIds: string[]) {
+  /** An action on a turn of the open chat: `apply` shows it at once, then the turn's result shows. */
+  private async turn(apply: (view: SessionView) => (() => void) | void, call: () => Promise<SessionView>) {
     const view = this.view
     if (!view) return
     const from = view.session.id
+    const result = await this.optimistic(`turn:${from}`, () => apply(view), call)
+    await this.afterTurn(result.ok ? result.value : undefined, from)
+  }
+
+  async edit(messageId: string, text: string, attachmentIds: string[]) {
     const sessionId = this.sessionOf(messageId)
-    const result = await this.optimistic(
-      `turn:${from}`,
-      () => {
+    await this.turn(
+      (view) => {
         const index = view.path.findIndex((n) => n.message.id === messageId)
         const old = view.path[index]?.message
         if (!old) return
@@ -1180,17 +1181,12 @@ class AppState {
       },
       () => api.chat.edit({ sessionId, messageId, text, attachmentIds })
     )
-    await this.afterTurn(result.ok ? result.value : undefined, from)
   }
 
   async regenerate(assistantId: string) {
-    const view = this.view
-    if (!view) return
-    const from = view.session.id
     const sessionId = this.sessionOf(assistantId)
-    const result = await this.optimistic(
-      `turn:${from}`,
-      () => {
+    await this.turn(
+      (view) => {
         const index = view.path.findIndex((n) => n.message.id === assistantId)
         const old = view.path[index]?.message
         if (!old) return
@@ -1198,15 +1194,10 @@ class AppState {
       },
       () => api.chat.regenerate({ sessionId, assistantId })
     )
-    await this.afterTurn(result.ok ? result.value : undefined, from)
   }
 
   async continueReply(assistantId: string) {
-    const view = this.view
-    if (!view) return
-    const from = view.session.id
-    const result = await this.optimistic(
-      `turn:${from}`,
+    await this.turn(
       () => {
         // The paused reply picks up at once: it shows as running again.
         const message = this.find(assistantId)
@@ -1219,7 +1210,6 @@ class AppState {
       },
       () => api.chat.continue({ sessionId: this.sessionOf(assistantId), assistantId })
     )
-    await this.afterTurn(result.ok ? result.value : undefined, from)
   }
 
   /**
@@ -1411,9 +1401,6 @@ class AppState {
     const open = this.view?.session
     if (detail && open && open.kind !== 'primary' && open.jobId === jobId) this.jobDetail = detail
   }
-
-  /** The job a bot's own thread is on, when one is open. */
-  workerJobId = $derived(this.view?.session.kind === 'worker' ? this.view.session.jobId : null)
 
   private onEvent(e: StreamEvent) {
     if (e.type === 'presence') {

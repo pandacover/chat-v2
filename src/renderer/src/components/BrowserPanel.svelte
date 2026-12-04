@@ -92,23 +92,21 @@
       app.browser.loading = false
       sync()
     }
-    el.addEventListener('dom-ready', onReady)
-    el.addEventListener('did-navigate', sync)
-    el.addEventListener('did-navigate-in-page', sync)
-    el.addEventListener('page-title-updated', sync)
-    el.addEventListener('did-start-loading', start)
-    el.addEventListener('did-stop-loading', stop)
+    const listeners: Array<[string, () => void]> = [
+      ['dom-ready', onReady],
+      ['did-navigate', sync],
+      ['did-navigate-in-page', sync],
+      ['page-title-updated', sync],
+      ['did-start-loading', start],
+      ['did-stop-loading', stop]
+    ]
+    for (const [type, f] of listeners) el.addEventListener(type, f)
     const offRecord = window.api.browser.onEvent((e) => {
       if (e.type === 'record') void (e.on ? agentStart() : agentStop())
     })
     return () => {
       offRecord()
-      el.removeEventListener('dom-ready', onReady)
-      el.removeEventListener('did-navigate', sync)
-      el.removeEventListener('did-navigate-in-page', sync)
-      el.removeEventListener('page-title-updated', sync)
-      el.removeEventListener('did-start-loading', start)
-      el.removeEventListener('did-stop-loading', stop)
+      for (const [type, f] of listeners) el.removeEventListener(type, f)
     }
   })
 
@@ -239,6 +237,8 @@
   }
 
   const stamp = () => new Date().toISOString().slice(11, 19).replace(/:/g, '')
+  /** Saves `body` as a Markdown attachment. */
+  const addMarkdown = (name: string, body: string) => window.api.attachments.add({ name, mime: 'text/markdown', data: new TextEncoder().encode(body).buffer })
 
   const attachAnnotation = async () => {
     if (!pending) return
@@ -251,7 +251,7 @@
         app.addDraftAttachment(image)
         if (note.trim()) {
           const body = `Comment on ${image.name}, marked on ${page}:\n\n${note.trim()}\n`
-          app.addDraftAttachment(await window.api.attachments.add({ name: `comment-${stamp()}.md`, mime: 'text/markdown', data: new TextEncoder().encode(body).buffer }))
+          app.addDraftAttachment(await addMarkdown(`comment-${stamp()}.md`, body))
         }
       } else {
         const el = pending.element
@@ -262,7 +262,7 @@
           note.trim() ? `\nNote: ${note.trim()}` : '',
           '\nHTML:\n```html\n' + el.html + '\n```\n'
         ].join('\n')
-        app.addDraftAttachment(await window.api.attachments.add({ name: `element-${el.tag}-${stamp()}.md`, mime: 'text/markdown', data: new TextEncoder().encode(body).buffer }))
+        app.addDraftAttachment(await addMarkdown(`element-${el.tag}-${stamp()}.md`, body))
       }
       app.toast('Added to your message', 'info')
       setMode('none')
@@ -335,9 +335,7 @@
       const path = await app.attempt(async () => window.api.browser.saveRecording(await blob.arrayBuffer()))
       if (!path) return
       const body = `Screen recording of ${app.browser.title || host} (${app.browser.url}), ${seconds}s.\nSaved to: ${path}\n`
-      const note = await app.attempt(() =>
-        window.api.attachments.add({ name: `recording-${stamp()}.md`, mime: 'text/markdown', data: new TextEncoder().encode(body).buffer })
-      )
+      const note = await app.attempt(() => addMarkdown(`recording-${stamp()}.md`, body))
       if (note) app.addDraftAttachment(note)
       app.toast(`Recording saved to ${path}`, 'info')
     }
