@@ -1,4 +1,5 @@
 import { Deferred, Effect } from 'effect'
+import { notifyAll } from '../bounded'
 import type { RuleId } from '@shared/rules'
 import type { ScreenRect } from './platform/types'
 
@@ -76,7 +77,9 @@ export const makeInteraction = (hooks: {
   const current = (): Waiting => approval?.wait ?? teach?.wait ?? null
   const changed = () => {
     const w = current()
-    for (const f of listeners) f(w)
+    // Every listener hears, even after one throws: the waits queued for their turn (nextChange)
+    // listen here too, and one that never heard would wait for good.
+    notifyAll(listeners, w)
   }
 
   const resolveApproval = (id: string, approved: boolean) =>

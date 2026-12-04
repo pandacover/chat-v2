@@ -440,6 +440,17 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
     return { blocks: [{ type: 'text', text: `Web search results for "${q}":\n\n${text.trim()}${list ? `\n\nSources:\n${list}` : ''}` }], isError: false }
   }
 
+  // Calls that only read run side by side, but they ask permission one at a time: an approval
+  // card shows one question, and computer use answered an earlier question from the same reply
+  // with "denied" when a newer one came, so all but the last of a parallel batch were refused.
+  // Each ask still ends when the reply's signal aborts (Stop), so the queue can't outlive the reply.
+  let asked: Promise<unknown> = Promise.resolve()
+  const askInTurn = <A>(f: () => Promise<A>): Promise<A> => {
+    const next = asked.then(f, f)
+    asked = next.catch(() => undefined)
+    return next
+  }
+
   const callTool = async (call: { call_id: string; name: string; input: Record<string, unknown>; def: ToolDef | undefined }): Promise<CallOutcome> => {
     const finish = (blocks: ContentBlock[], isError: boolean, extra: Partial<CallOutcome> = {}): CallOutcome => ({
       block: { type: 'tool_result', tool_use_id: call.call_id, content: blocks, ...(isError ? { is_error: true } : {}) },
@@ -452,7 +463,8 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
     if (!def) return finish([{ type: 'text', text: `<tool_use_error>No such tool: ${call.name}. Load deferred tools with ToolSearch first.</tool_use_error>` }], true)
     let input = call.input
     if (def.kind !== 'toolsearch' && o.canUseTool) {
-      const answer = await o.canUseTool(def.name, input, { signal: step.signal, toolUseID: call.call_id })
+      const ask = o.canUseTool
+      const answer = await askInTurn(() => ask(def.name, input, { signal: step.signal, toolUseID: call.call_id }))
       if (answer.behavior === 'deny') return finish([{ type: 'text', text: answer.message }], true, answer.interrupt ? { stop: true } : {})
       if (answer.updatedInput) input = answer.updatedInput
     }

@@ -253,6 +253,40 @@ describe('tools', () => {
 })
 
 describe('canUseTool', () => {
+  test('calls that run side by side ask one at a time, so one approval card never replaces another', async () => {
+    const rid = `resp_${++ids}`
+    const fcs = ['a', 'b', 'c'].map((x) => ({ type: 'function_call', id: `fc_p${x}`, call_id: `call_p${x}`, name: 'mcp__ro__look', arguments: JSON.stringify({ what: x }), status: 'completed' }))
+    const parallel = sse([
+      { type: 'response.created', response: { id: rid, status: 'in_progress', output: [] } },
+      ...fcs.map((fc, i) => ({ type: 'response.output_item.done', output_index: i, item: fc })),
+      { type: 'response.completed', response: { id: rid, status: 'completed', output: fcs, usage: USAGE } }
+    ])
+    const api = fakeApi(parallel, text('Looked.'))
+    const ran: string[] = []
+    const ro = createSdkMcpServer({
+      name: 'ro',
+      tools: [
+        tool('look', 'Reads something', { what: z.string() }, async ({ what }) => (ran.push(what), { content: [{ type: 'text', text: `saw ${what}` }] }), {
+          annotations: { readOnlyHint: true }
+        })
+      ]
+    })
+    let asking = 0
+    let most = 0
+    const canUseTool: CanUseTool = async () => {
+      most = Math.max(most, ++asking)
+      // The user takes a moment to answer each card.
+      await new Promise((r) => setTimeout(r, 20))
+      asking--
+      return { behavior: 'allow' }
+    }
+    const msgs = await run('look at three things', opts(api.fetch, { mcpServers: { ro }, canUseTool }))
+    // Before the fix all three asked at once: computer use's single approval slot denied the first two.
+    expect(most).toBe(1)
+    expect(ran.sort()).toEqual(['a', 'b', 'c'])
+    expect(resultOf(msgs)).toMatchObject({ subtype: 'success', result: 'Looked.' })
+  })
+
   test('a denial is an error tool_result, and the model is told why', async () => {
     const ran: string[] = []
     const api = fakeApi(call('mcp__srv__echo', { text: 'x' }, 'call_d'), text('OK, I will not.'))

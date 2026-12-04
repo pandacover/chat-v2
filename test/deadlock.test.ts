@@ -352,3 +352,26 @@ describe('child processes', () => {
     }
   })
 })
+
+describe('computer use waits', () => {
+  test("a window listener that throws doesn't strand another chat's approval queued behind the first", async () => {
+    const { makeInteraction } = await import('../src/main/computer/interaction')
+    const ix = makeInteraction({ spotlight: () => {}, notActing: () => {} })
+    ix.subscribe(() => {
+      throw new Error('a window that went away')
+    })
+    const first = Effect.runPromise(ix.requestApproval({ sessionId: 's1', messageId: 'm1' }, 'Click Buy?', ''))
+    await new Promise((r) => setTimeout(r, 5))
+    const second = Effect.runPromise(ix.requestApproval({ sessionId: 's2', messageId: 'm2' }, 'Open Mail?', ''))
+    await new Promise((r) => setTimeout(r, 5))
+    const id = ix.current()!.id
+    await Effect.runPromise(ix.resolveApproval(id, true))
+    expect(await first).toBe(true)
+    // The second chat's approval now shows; before the fix it never woke up.
+    await new Promise((r) => setTimeout(r, 20))
+    const now = ix.current()
+    expect(now?.kind === 'approval' && now.title).toBe('Open Mail?')
+    await Effect.runPromise(ix.resolveApproval(now!.id, false))
+    expect(await second).toBe(false)
+  })
+})
