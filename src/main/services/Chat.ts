@@ -855,7 +855,7 @@ export class Chat extends Context.Service<
           // The reply may have ended between the check and the insert: its drain then saw nothing to
           // answer, and the held message would wait until the next one. Drain does nothing while a
           // reply still runs.
-          if (yield* drain(input.sessionId).pipe(Effect.orElseSucceed(() => false))) return yield* view(input.sessionId)
+          if (yield* drain(input.sessionId).pipe(Effect.orElseSucceed(() => false))) return view(input.sessionId)
           return held.view
         }
         return (yield* insertUserTurn(input)).view
