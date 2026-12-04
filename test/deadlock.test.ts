@@ -445,3 +445,41 @@ describe('desktop tools that ignore their timeout', () => {
     expect(Date.now() - t0).toBeLessThan(2600)
   })
 })
+
+describe('the browser panel', () => {
+  // A page stuck in a loop (or behind a dialog) never answers a script or a debugger command.
+  const frozenPage = () =>
+    ({
+      getType: () => 'webview',
+      isDestroyed: () => false,
+      isLoading: () => false,
+      isWaitingForResponse: () => false,
+      once: () => {},
+      mainFrame: { executeJavaScript: () => new Promise(() => {}) },
+      capturePage: () => new Promise(() => {}),
+      debugger: { on: () => {}, isAttached: () => true, attach: () => {}, sendCommand: () => new Promise(() => {}) }
+    }) as unknown as import('electron').WebContents
+
+  const browserOn = async (wc: import('electron').WebContents) => {
+    const rt = ManagedRuntime.make(Browser.layer(() => {}, () => wc, { scriptMs: 50, evaluateMs: 80, commandMs: 50 }))
+    runtimes.push(rt)
+    const b = await rt.runPromise(Effect.gen(function* () { return yield* Browser }))
+    await rt.runPromise(b.attach(1))
+    return { rt, b }
+  }
+
+  const outcome = <A>(p: Promise<A>, ms = 1500) =>
+    Promise.race([p.then(() => 'answered', (e: unknown) => `failed: ${String((e as Error)?.message ?? e)}`), new Promise((r) => setTimeout(() => r('hung'), ms))])
+
+  test("the assistant's page code on a frozen page fails instead of holding the reply", async () => {
+    const { rt, b } = await browserOn(frozenPage())
+    const r = await outcome(rt.runPromise(b.evaluate('return 1')))
+    expect(String(r)).toContain('took longer than')
+  })
+
+  test('scrolling and screenshots on a frozen page fail instead of holding the reply', async () => {
+    const { rt, b } = await browserOn(frozenPage())
+    expect(String(await outcome(rt.runPromise(b.scroll(300))))).toContain('took longer than')
+    expect(String(await outcome(rt.runPromise(b.screenshot())))).toContain('took longer than')
+  })
+})

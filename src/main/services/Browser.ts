@@ -3,6 +3,7 @@ import type { WebContents } from 'electron'
 import { Context, Effect, Layer, Schema } from 'effect'
 import type { BrowserEvent, BrowserOwner, ElementInfo } from '@shared/types'
 import { errorMessage } from '../errors'
+import { within } from '../bounded'
 
 export class BrowserError extends Schema.TaggedError<BrowserError>()('BrowserError', {
   message: Schema.String
@@ -45,6 +46,11 @@ export interface Recording {
 export type PanelReply = { ok: true; path?: string; seconds?: number } | { ok: false; error: string }
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
+
+/** Limits on waiting for the page: one of Tomo's own scripts, the assistant's code, and a debugger command or capture. */
+export const PAGE_SCRIPT_MS = 10_000
+export const PAGE_EVALUATE_MS = 30_000
+export const PAGE_COMMAND_MS = 10_000
 
 /** Runs in the page: tags visible interactive elements with refs and summarises the page. */
 export const SNAPSHOT_JS = `(() => {
@@ -269,8 +275,17 @@ export interface BrowserApi {
 }
 
 export class Browser extends Context.Service<Browser, BrowserApi>()('chat-v2/Browser') {
-  static readonly layer = (emit: Emit, fromId: (id: number) => WebContents | undefined) =>
+  static readonly layer = (
+    emit: Emit,
+    fromId: (id: number) => WebContents | undefined,
+    limits: { scriptMs?: number; evaluateMs?: number; commandMs?: number } = {}
+  ) =>
     Layer.sync(Browser, () => {
+      // A page stuck in a loop or behind a dialog never answers a script, a debugger command or a
+      // capture, so every one has a limit (they used to wait until Stop, and the settle loops forever).
+      const scriptMs = limits.scriptMs ?? PAGE_SCRIPT_MS
+      const evaluateMs = limits.evaluateMs ?? PAGE_EVALUATE_MS
+      const commandMs = limits.commandMs ?? PAGE_COMMAND_MS
       let guest: WebContents | null = null
       let waiting: Array<() => void> = []
       let casting = false
@@ -307,13 +322,14 @@ export class Browser extends Context.Service<Browser, BrowserApi>()('chat-v2/Bro
       const cdp = (wc: WebContents, method: string, params: object = {}) =>
         attempt(method, async () => {
           if (!wc.debugger.isAttached()) wc.debugger.attach('1.3')
-          return (await wc.debugger.sendCommand(method, params)) as unknown
+          return (await within(wc.debugger.sendCommand(method, params), commandMs, 'The page')) as unknown
         })
 
       // On the main frame, not the WebContents: WebContents.executeJavaScript holds every script until
       // the page has fully loaded, which an ad frame that never finishes can put off for good.
-      const run = <A>(wc: WebContents, js: string) => wc.mainFrame.executeJavaScript(js, true) as Promise<A>
-      const exec = <A>(wc: WebContents, js: string) => attempt('Page script', () => run<A>(wc, js))
+      const run = <A>(wc: WebContents, js: string, ms = scriptMs) =>
+        within(wc.mainFrame.executeJavaScript(js, true) as Promise<A>, ms, 'The page')
+      const exec = <A>(wc: WebContents, js: string, ms = scriptMs) => attempt('Page script', () => run<A>(wc, js, ms))
 
       /** Waits up to 4 s for a page that renders with script to stop adding text. */
       const textSettled = async (wc: WebContents) => {
@@ -415,7 +431,7 @@ export class Browser extends Context.Service<Browser, BrowserApi>()('chat-v2/Bro
       const shoot = (wc: WebContents, rect?: { x: number; y: number; width: number; height: number }) =>
         attempt('Screenshot', async () => {
           const r = rect ? { x: Math.round(rect.x), y: Math.round(rect.y), width: Math.max(1, Math.round(rect.width)), height: Math.max(1, Math.round(rect.height)) } : undefined
-          const image = await wc.capturePage(r)
+          const image = await within(wc.capturePage(r), commandMs, 'The page')
           // Each caller wants one of the two, and encoding blocks the main process
           // (a full-size PNG especially), so neither is encoded until it is read.
           let dataUrl: string | undefined
@@ -576,7 +592,7 @@ export class Browser extends Context.Service<Browser, BrowserApi>()('chat-v2/Bro
         evaluate: (code) =>
           Effect.gen(function* () {
             const wc = yield* ensure
-            const result = yield* exec<unknown>(wc, `(async () => { ${code} })()`)
+            const result = yield* exec<unknown>(wc, `(async () => { ${code} })()`, evaluateMs)
             const text = typeof result === 'string' ? result : JSON.stringify(result ?? null)
             return text.length > 8000 ? `${text.slice(0, 8000)}…[truncated]` : text
           }),
