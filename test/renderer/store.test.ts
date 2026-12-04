@@ -49,6 +49,7 @@ interface Store {
   streaming: boolean
   stoppingHere: boolean
   stopping: Set<string>
+  retrying: Map<string, number>
   drafts: Map<string, unknown>
   computerWait: unknown
   mcpServers: McpServerView[]
@@ -186,6 +187,7 @@ beforeEach(() => {
   app.mcpServers = []
   app.schedules = []
   app.stopping.clear()
+  app.retrying.clear()
   app.drafts.clear()
   app.setView(viewOf('a'))
 })
@@ -495,5 +497,27 @@ describe('settings that show at once', () => {
     expect(app.mcpServers[0]!.bots).toEqual(['tomo'])
     await done
     expect(app.mcpServers[0]!.bots).toBe('all')
+  })
+})
+
+describe('reconnecting', () => {
+  const event = (e: unknown) => (app as unknown as { onEvent(e: unknown): void }).onEvent(e)
+
+  test('a dropped model call shows as reconnecting, until lines stream in again', () => {
+    app.setView(viewOf('a', [message('u1', 'user'), message('r1', 'assistant', { status: 'streaming', content: 'Half', lineCount: 1 })]))
+    event({ type: 'retrying', messageId: 'r1', attempt: 2 })
+    expect(app.retrying.get('r1')).toBe(2)
+    event({ type: 'line', messageId: 'r1', index: 1, text: 'and the rest' })
+    expect(app.retrying.has('r1')).toBe(false)
+    expect(app.view!.path[1]!.message.content).toBe('Half\nand the rest')
+  })
+
+  test('a call that goes through again, or the reply ending, clears it', () => {
+    event({ type: 'retrying', messageId: 'r1', attempt: 1 })
+    event({ type: 'retrying', messageId: 'r1', attempt: 0 })
+    expect(app.retrying.has('r1')).toBe(false)
+    event({ type: 'retrying', messageId: 'r1', attempt: 1 })
+    event({ type: 'done', messageId: 'r1', status: 'error', error: null, usage: null, model: null })
+    expect(app.retrying.has('r1')).toBe(false)
   })
 })

@@ -161,6 +161,8 @@ class AppState {
   showingPrimary = $derived(this.opening !== null ? this.opening === this.primaryId : this.view?.session.kind === 'primary')
   /** Replies the user stopped, until they end: Stop shows that it was pressed. */
   stopping = new SvelteSet<string>()
+  /** Replies whose model call dropped and is being retried, with the attempt: they show as reconnecting. */
+  retrying = new SvelteMap<string, number>()
   /** The job the open thread is on (a job's thread, or a bot's own thread on it); none in the primary's conversation. */
   currentJob = $derived.by<Job | null>(() => {
     const view = this.view
@@ -1482,6 +1484,13 @@ class AppState {
       if (this.view?.session.id === e.sessionId) this.view.session.title = e.title
       return
     }
+    if (e.type === 'retrying') {
+      if (e.attempt > 0) this.retrying.set(e.messageId, e.attempt)
+      else this.retrying.delete(e.messageId)
+      return
+    }
+    // Anything streaming in again means the connection is back.
+    if ((e.type === 'line' || e.type === 'done') && this.retrying.size > 0) this.retrying.delete(e.messageId)
     const message = this.find(e.messageId)
     if (e.type === 'done') {
       // A reply that ended where the user is looking (its thread, or Tomo's conversation it shows
