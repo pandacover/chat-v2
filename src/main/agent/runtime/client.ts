@@ -2,9 +2,30 @@
 // stateless (store: false): every call carries the whole conversation, so a ChatGPT sign-in (which
 // requires both) and an API key work the same way. Failures come back as ApiError with the kind of
 // failure the app words for the user (driver.ts describeFailure).
+//
+// What can go wrong on the way, and what happens:
+// - no answer at all (a hung server or a dead network path): each attempt gets HEADERS_TIMEOUT_MS to
+//   answer, then it is tried again;
+// - a stream that goes quiet: after IDLE_TIMEOUT_MS without a byte it is cut and reported as a
+//   retryable drop (query.ts picks the reply up where it stopped);
+// - an access token refused before its expiry (401): a ChatGPT sign-in gets a fresh one and the
+//   request goes again, once;
+// - 429, 5xx, overload and connection errors: retried with exponential backoff and jitter, or after
+//   what Retry-After asked.
 import type { Credentials, FetchFn, SDKAssistantMessageError } from './types'
 
 export const DEFAULT_BASE_URL = 'https://api.openai.com/v1'
+
+const envMs = (name: string, fallback: number) => {
+  const v = Number(process.env[name])
+  return Number.isFinite(v) && v > 0 ? v : fallback
+}
+/** How long a request may wait for the server to start answering (TOMO_HTTP_HEADERS_TIMEOUT_MS). */
+export const headersTimeoutMs = () => envMs('TOMO_HTTP_HEADERS_TIMEOUT_MS', 90_000)
+/** How long an open stream may go without a byte before it counts as dropped (TOMO_STREAM_IDLE_TIMEOUT_MS). Reasoning can be quiet for a while, so this is long. */
+export const idleTimeoutMs = () => envMs('TOMO_STREAM_IDLE_TIMEOUT_MS', 300_000)
+/** The first retry's wait; each next one doubles (TOMO_RETRY_BASE_MS). */
+const retryBaseMs = () => envMs('TOMO_RETRY_BASE_MS', 500)
 
 export interface ClientOptions {
   credentials: Credentials
@@ -18,6 +39,9 @@ export interface ClientOptions {
   maxRetries?: number
   /** Called once the response's stream has opened (every retry of the request is behind it). */
   onOpen?: () => void
+  /** Overrides headersTimeoutMs() and idleTimeoutMs(). */
+  headersTimeoutMs?: number
+  idleTimeoutMs?: number
 }
 
 /** A Responses API stream event (only the fields read here). */
@@ -78,17 +102,37 @@ const errorFrom = async (res: Response): Promise<ApiError> => {
   return new ApiError(kind, `API Error: ${res.status} ${message}`, res.status, code, retryable, Number.isFinite(after) && after > 0 ? after : null)
 }
 
-/** Server-sent events from a response body: one parsed JSON object per `data:` event. */
-export async function* sseEvents(body: ReadableStream<Uint8Array>, signal: AbortSignal): AsyncGenerator<ResponseEvent> {
+/** A stream that went `ms` without a byte: dropped, as far as the reply is concerned. */
+export const stalledError = (ms: number) =>
+  new ApiError('server_error', `The connection went quiet for ${Math.round(ms / 1000)}s, so it was dropped.`, null, 'stream_stalled', true)
+
+/**
+ * Server-sent events from a response body: one parsed JSON object per `data:` event. With `idleMs`,
+ * a body that sends nothing for that long is cancelled and throws a retryable stalledError.
+ */
+export async function* sseEvents(body: ReadableStream<Uint8Array>, signal: AbortSignal, idleMs?: number): AsyncGenerator<ResponseEvent> {
   const reader = body.getReader()
   const decoder = new TextDecoder()
   let buffer = ''
+  let stalled = false
+  let idle: ReturnType<typeof setTimeout> | undefined
   const stop = () => void reader.cancel().catch(() => undefined)
+  const arm = () => {
+    if (!idleMs) return
+    clearTimeout(idle)
+    idle = setTimeout(() => ((stalled = true), stop()), idleMs)
+  }
   signal.addEventListener('abort', stop)
   try {
     for (;;) {
-      const { value, done } = await reader.read()
+      arm()
+      const { value, done } = await reader.read().catch((e) => {
+        if (stalled || signal.aborted) return { value: undefined, done: true as const }
+        throw e
+      })
+      clearTimeout(idle)
       if (signal.aborted) throw abortError()
+      if (stalled) throw stalledError(idleMs!)
       if (done) break
       buffer += decoder.decode(value, { stream: true })
       let end: number
@@ -109,7 +153,10 @@ export async function* sseEvents(body: ReadableStream<Uint8Array>, signal: Abort
       }
     }
   } finally {
+    clearTimeout(idle)
     signal.removeEventListener('abort', stop)
+    // An event loop left early (an error event, the caller stopped): the body is closed, not left open.
+    if (!signal.aborted) await reader.cancel().catch(() => undefined)
     reader.releaseLock()
   }
 }
@@ -125,21 +172,39 @@ export const sleep = (ms: number, signal: AbortSignal) =>
 
 /** How long to wait before retry `attempt` (1-based): exponential with jitter, or what the server asked. */
 export const backoff = (attempt: number, retryAfter: number | null) =>
-  retryAfter !== null ? Math.min(retryAfter * 1000, 60_000) : Math.min(500 * 2 ** (attempt - 1), 30_000) * (0.8 + Math.random() * 0.4)
+  retryAfter !== null ? Math.min(retryAfter * 1000, 60_000) : Math.min(retryBaseMs() * 2 ** (attempt - 1), 30_000) * (0.5 + Math.random())
 
 const bearer = async (c: Credentials) => (c.kind === 'apiKey' ? c.key : await c.token())
 
+/** An opened stream, and how to close the request behind it. */
+interface Opened {
+  body: ReadableStream<Uint8Array>
+  /** Ends this request's connection (its own controller, apart from the caller's signal). */
+  close: () => void
+}
+
 /**
  * Opens a streamed Responses API call: the events, once the server has accepted it. A failure
- * before any event arrived is retried (`maxRetries`, default 8); `stream` handles the rest.
+ * before any event arrived is retried (`maxRetries`, default 8); `stream` handles the rest. Each
+ * attempt has its own controller, so a server that never answers is given up on after the headers
+ * timeout without stopping the reply.
  */
-const open = async (path: string, body: unknown, o: ClientOptions): Promise<ReadableStream<Uint8Array>> => {
+const open = async (path: string, body: unknown, o: ClientOptions): Promise<Opened> => {
   const f = o.fetch ?? fetch
   const url = `${(o.baseURL ?? process.env.OPENAI_BASE_URL ?? DEFAULT_BASE_URL).replace(/\/+$/, '')}${path}`
   const max = o.maxRetries ?? 8
+  const waitMs = o.headersTimeoutMs ?? headersTimeoutMs()
+  const payload = JSON.stringify(body)
+  let refreshed = false
   for (let attempt = 0; ; attempt++) {
     if (o.signal.aborted) throw abortError()
     let failure: ApiError
+    const request = new AbortController()
+    const onAbort = () => request.abort()
+    o.signal.addEventListener('abort', onAbort, { once: true })
+    let timedOut = false
+    const timer = setTimeout(() => ((timedOut = true), request.abort()), waitMs)
+    const close = () => (o.signal.removeEventListener('abort', onAbort), request.abort())
     try {
       const token = await bearer(o.credentials)
       const res = await f(url, {
@@ -150,18 +215,36 @@ const open = async (path: string, body: unknown, o: ClientOptions): Promise<Read
           accept: 'text/event-stream',
           ...(o.clientApp ? { 'user-agent': o.clientApp } : {})
         },
-        body: JSON.stringify(body),
-        signal: o.signal
+        body: payload,
+        signal: request.signal
       })
-      if (res.ok && res.body) return res.body
+      clearTimeout(timer)
+      if (res.ok && res.body) return { body: res.body, close }
       failure = res.ok ? new ApiError('server_error', 'The API sent an empty response.', res.status, null, true) : await errorFrom(res)
+      close()
       if (failure.code === 'subscription_sharing_invalid_user' && o.credentials.kind === 'chatgpt') o.credentials.invalidate?.()
+      // A ChatGPT token refused before its expiry (revoked, clock skew): a fresh one, once.
+      else if (failure.status === 401 && o.credentials.kind === 'chatgpt' && o.credentials.refresh && !refreshed) {
+        refreshed = true
+        try {
+          await o.credentials.refresh()
+        } catch (e) {
+          if ((e as { code?: string }).code === 'reauth_required') throw new ApiError('authentication_failed', (e as Error).message)
+          throw failure
+        }
+        o.onRetry?.(attempt + 1, 'The sign-in was refreshed.')
+        continue
+      }
     } catch (e) {
+      clearTimeout(timer)
+      close()
       if (o.signal.aborted) throw abortError()
       if (e instanceof ApiError) throw e
       // A sign-in that can't produce a token is not worth retrying.
       if ((e as { code?: string }).code === 'reauth_required') throw new ApiError('authentication_failed', (e as Error).message)
-      failure = new ApiError('server_error', `Connection error: ${(e as Error).message}`, null, null, true)
+      failure = timedOut
+        ? new ApiError('server_error', `The API didn't answer within ${Math.round(waitMs / 1000)}s.`, null, 'headers_timeout', true)
+        : new ApiError('server_error', `Connection error: ${(e as Error).message}`, null, null, true)
     }
     if (!failure.retryable || attempt >= max) throw failure
     o.onRetry?.(attempt + 1, failure.message)
@@ -171,10 +254,19 @@ const open = async (path: string, body: unknown, o: ClientOptions): Promise<Read
 
 /** A streamed `POST /responses`: every event until the response ends. Throws ApiError when it fails. */
 export async function* streamResponse(body: Record<string, unknown>, o: ClientOptions): AsyncGenerator<ResponseEvent> {
-  const stream = await open('/responses', { ...body, stream: true, store: false }, o)
+  const opened = await open('/responses', { ...body, stream: true, store: false }, o)
   o.onOpen?.()
+  try {
+    yield* events(opened.body, o)
+  } finally {
+    opened.close()
+  }
+}
+
+/** The events of an opened stream, until it ends; throws ApiError when it fails or is cut off. */
+async function* events(stream: ReadableStream<Uint8Array>, o: ClientOptions): AsyncGenerator<ResponseEvent> {
   let ended = false
-  for await (const e of sseEvents(stream, o.signal)) {
+  for await (const e of sseEvents(stream, o.signal, o.idleTimeoutMs ?? idleTimeoutMs())) {
     if (e.type === 'error') {
       const err = e as { code?: string; message?: string }
       const { kind, retryable } = classify(null, err.code ?? null, err.message ?? '')

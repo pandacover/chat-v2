@@ -45,6 +45,8 @@ export interface AgentDeps {
   chatgptToken: () => Promise<string>
   /** Drops the ChatGPT sign-in when OpenAI says the account is disconnected. */
   chatgptInvalidate?: () => void
+  /** A new ChatGPT access token now, when the API refused the current one before its expiry. */
+  chatgptRefresh?: () => Promise<string>
   /** The HTTP client for model calls (Electron's net.fetch in the app, which honours system proxies). */
   fetch?: FetchFn
   /** Told of every process a reply's commands start (the app stops them on quit). */
@@ -363,7 +365,12 @@ export interface AgentApi {
 
 export const makeAgent = (deps: AgentDeps): AgentApi => {
   const base = (auth: Auth): Options => ({
-    credentials: auth.kind === 'apiKey' ? { kind: 'apiKey', key: auth.key } : { kind: 'chatgpt', token: deps.chatgptToken, ...(deps.chatgptInvalidate ? { invalidate: deps.chatgptInvalidate } : {}) },
+    credentials: auth.kind === 'apiKey' ? { kind: 'apiKey', key: auth.key } : {
+            kind: 'chatgpt',
+            token: deps.chatgptToken,
+            ...(deps.chatgptInvalidate ? { invalidate: deps.chatgptInvalidate } : {}),
+            ...(deps.chatgptRefresh ? { refresh: deps.chatgptRefresh } : {})
+          },
     cwd: deps.cwd,
     sessionsDir: deps.sessionsDir,
     clientApp: deps.clientApp,

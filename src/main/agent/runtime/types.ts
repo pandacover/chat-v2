@@ -15,8 +15,11 @@ export type FetchFn = (url: string, init?: RequestInit) => Promise<Response>
 /** How requests are signed: an OpenAI API key, or a ChatGPT sign-in's access token (fetched per request). */
 export type Credentials =
   | { kind: 'apiKey'; key: string }
-  /** `invalidate`: OpenAI says the account is disconnected, so the sign-in is dropped. */
-  | { kind: 'chatgpt'; token: () => Promise<string>; invalidate?: () => void }
+  /**
+   * `invalidate`: OpenAI says the account is disconnected, so the sign-in is dropped.
+   * `refresh`: gets a new access token now, for one the API refused (401) before its expiry time.
+   */
+  | { kind: 'chatgpt'; token: () => Promise<string>; invalidate?: () => void; refresh?: () => Promise<string> }
 
 /** A text, image or PDF block of a user message or tool result. */
 export type ContentBlock =

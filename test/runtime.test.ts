@@ -1,7 +1,7 @@
 // The agent runtime's query() against a fake Responses API: a fetch that serves SSE streams (or
 // HTTP errors) in order and records each request, so the loop's streaming, tool calls, ToolSearch,
 // permissions, hooks, sessions, retries, errors and interrupts run for real.
-import { afterEach, describe, expect, test } from 'bun:test'
+import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -28,6 +28,7 @@ interface Req {
   url: string
   headers: Headers
   body: Record<string, any>
+  signal?: AbortSignal | null
 }
 type Responder = Response | ((req: Req) => Response | Promise<Response>)
 
@@ -88,7 +89,7 @@ const call = (name: string, args: Record<string, unknown>, callId = `call_${++id
 const fakeApi = (...responders: Responder[]) => {
   const requests: Req[] = []
   const fetch: FetchFn = async (url, init) => {
-    const req: Req = { url, headers: new Headers(init?.headers), body: JSON.parse(String(init?.body)) }
+    const req: Req = { url, headers: new Headers(init?.headers), body: JSON.parse(String(init?.body)), signal: init?.signal ?? null }
     requests.push(req)
     const r = responders[requests.length - 1]
     if (!r) throw new Error(`Unexpected request #${requests.length}`)
@@ -362,6 +363,15 @@ describe('sessions', () => {
 })
 
 describe('retries', () => {
+  // Short timeouts and backoff for these tests only (the stopping tests hold streams open on purpose).
+  const saved: Record<string, string | undefined> = {}
+  const short = { TOMO_STREAM_IDLE_TIMEOUT_MS: '150', TOMO_HTTP_HEADERS_TIMEOUT_MS: '150', TOMO_RETRY_BASE_MS: '10' }
+  beforeEach(() => {
+    for (const [k, v] of Object.entries(short)) (saved[k] = process.env[k]), (process.env[k] = v)
+  })
+  afterEach(() => {
+    for (const k of Object.keys(short)) saved[k] === undefined ? delete process.env[k] : (process.env[k] = saved[k])
+  })
   test('a 500 is retried, and the reply succeeds once', async () => {
     const api = fakeApi(httpError(500, { code: null, message: 'boom', type: 'server_error' }, { 'retry-after': '0.01' }), text('Recovered'))
     const msgs = await run('hi', opts(api.fetch))
@@ -381,14 +391,70 @@ describe('retries', () => {
     expect(resultOf(msgs)).toMatchObject({ subtype: 'success', is_error: false, result: 'Second try' })
   })
 
-  test('a stream cut off after text streamed is not retried', async () => {
-    const api = fakeApi(sse(textEvents(['Half'], { complete: false })), text('never'))
+  test('a stream cut off after text streamed continues from where it stopped, as one message', async () => {
+    const api = fakeApi(sse(textEvents(['Half ', 'way'], { complete: false })), text(' there.'))
     const msgs = await run('hi', opts(api.fetch, { includePartialMessages: true }))
 
-    expect(api.requests).toHaveLength(1)
-    const [a] = assistants(msgs)
-    expect(a!.error).toBe('server_error')
-    expect(resultOf(msgs)).toMatchObject({ is_error: true })
+    expect(api.requests).toHaveLength(2)
+    // The second call carries what was shown, and asks the model to go on from it.
+    const input = api.requests[1]!.body.input as Array<Record<string, any>>
+    expect(input.at(-2)).toMatchObject({ role: 'assistant', content: [{ type: 'output_text', text: 'Half way' }] })
+    expect(input.at(-1)).toMatchObject({ role: 'developer' })
+    const deltas = msgs.flatMap((m) => (m.type === 'stream_event' && m.event.type === 'content_block_delta' ? [m.event.delta.text] : []))
+    expect(deltas.join('')).toBe('Half way there.')
+    expect(msgs.filter((m) => m.type === 'stream_event' && m.event.type === 'content_block_start')).toHaveLength(1)
+    expect(resultOf(msgs)).toMatchObject({ subtype: 'success', is_error: false, result: 'Half way there.' })
+  })
+
+  test('a continuation that starts over is not shown twice', async () => {
+    const api = fakeApi(sse(textEvents(['Half ', 'way'], { complete: false })), text('Half ', 'way', ' there.'))
+    const msgs = await run('hi', opts(api.fetch, { includePartialMessages: true }))
+
+    const deltas = msgs.flatMap((m) => (m.type === 'stream_event' && m.event.type === 'content_block_delta' ? [m.event.delta.text] : []))
+    expect(deltas.join('')).toBe('Half way there.')
+    expect(resultOf(msgs)).toMatchObject({ is_error: false, result: 'Half way there.' })
+  })
+
+  test('a stream that goes quiet is dropped and tried again', async () => {
+    const api = fakeApi(hanging(textEvents([], { complete: false }).slice(0, 1)), text('Back'))
+    const msgs = await run('hi', opts(api.fetch, { includePartialMessages: true }))
+
+    expect(api.requests).toHaveLength(2)
+    expect(msgs.find((m) => m.type === 'system' && m.subtype === 'api_retry')).toMatchObject({ error: expect.stringContaining('went quiet') })
+    expect(resultOf(msgs)).toMatchObject({ is_error: false, result: 'Back' })
+  })
+
+  test('a server that never answers is given up on and the request goes again', async () => {
+    const never: Responder = (req) =>
+      new Promise((_, reject) => req.signal?.addEventListener('abort', () => reject(Object.assign(new Error('aborted'), { name: 'AbortError' }))))
+    const api = fakeApi(never, text('Answered'))
+    const msgs = await run('hi', opts(api.fetch))
+
+    expect(api.requests).toHaveLength(2)
+    expect(resultOf(msgs)).toMatchObject({ is_error: false, result: 'Answered' })
+  })
+
+  test('a ChatGPT token refused as expired is refreshed once and the request goes again', async () => {
+    let token = 'old'
+    let refreshes = 0
+    const api = fakeApi(httpError(401, { code: 'token_expired', message: 'Expired.', type: 'invalid_request_error' }), text('Signed in'))
+    const credentials = { kind: 'chatgpt' as const, token: async () => token, refresh: async () => (refreshes++, (token = 'new')) }
+    const msgs = await run('hi', opts(api.fetch, { credentials }))
+
+    expect(refreshes).toBe(1)
+    expect(api.requests.map((r) => r.headers.get('authorization'))).toEqual(['Bearer old', 'Bearer new'])
+    expect(resultOf(msgs)).toMatchObject({ is_error: false, result: 'Signed in' })
+  })
+
+  test('a 401 after a refresh is not refreshed again', async () => {
+    let refreshes = 0
+    const expired = () => httpError(401, { code: 'token_expired', message: 'Expired.', type: 'invalid_request_error' })
+    const api = fakeApi(expired(), expired())
+    const msgs = await run('hi', opts(api.fetch, { credentials: { kind: 'chatgpt', token: async () => 't', refresh: async () => (refreshes++, 't') } }))
+
+    expect(refreshes).toBe(1)
+    expect(api.requests).toHaveLength(2)
+    expect(assistants(msgs)[0]!.error).toBe('authentication_failed')
   })
 })
 
