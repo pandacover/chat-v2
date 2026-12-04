@@ -820,41 +820,6 @@
 </div>
 
 <style>
-  /* Frosted panes on the frosted modal: a lighter glass with the same edge. */
-  .group-card {
-    margin-bottom: 16px;
-    border-radius: var(--r-card);
-    background: var(--glass-bg);
-    box-shadow:
-      inset 0 1px 0 var(--glass-edge),
-      0 0 0 1px var(--glass-ring),
-      var(--shadow-sm);
-  }
-  .srow {
-    display: flex;
-    align-items: center;
-    gap: 24px;
-    padding: 13px 16px;
-    border-top: 1px solid var(--line);
-  }
-  .srow:first-child {
-    border-top: 0;
-  }
-  .l {
-    display: block;
-    flex: 1;
-    min-width: 0;
-  }
-  .l :global(b) {
-    display: block;
-    font-weight: 500;
-  }
-  .l > span {
-    display: block;
-    margin-top: 1px;
-    font-size: 12.5px;
-    color: var(--fg-3);
-  }
   .fact {
     display: flex;
     align-items: center;

@@ -11,8 +11,6 @@ export const formatCost = (cost: number) => {
   return `$${cost < 0.01 ? cost.toFixed(4) : cost < 1 ? cost.toFixed(3) : cost.toFixed(2)}`
 }
 
-export const usageLabel = (u: Usage) => `${n(u.totalTokens)} tokens${u.cost !== null ? ` · ${formatCost(u.cost)}` : ''}`
-
 /** Thousands as "12.4k", for the line under a reply. */
 const short = (v: number) => (v < 1000 ? String(v) : v < 100_000 ? `${(v / 1000).toFixed(1).replace(/\.0$/, '')}k` : `${Math.round(v / 1000)}k`)
 

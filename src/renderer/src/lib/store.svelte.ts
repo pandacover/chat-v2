@@ -428,10 +428,6 @@ class AppState {
     this.openTab({ kind: 'browser' })
   }
 
-  closeBrowser() {
-    this.closeTab('browser')
-  }
-
   selectTab(key: string) {
     this.panelActive = key
   }
@@ -1411,9 +1407,6 @@ class AppState {
     const open = this.view?.session
     if (detail && open && open.kind !== 'primary' && open.jobId === jobId) this.jobDetail = detail
   }
-
-  /** The job a bot's own thread is on, when one is open. */
-  workerJobId = $derived(this.view?.session.kind === 'worker' ? this.view.session.jobId : null)
 
   private onEvent(e: StreamEvent) {
     if (e.type === 'presence') {

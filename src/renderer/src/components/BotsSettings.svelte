@@ -388,48 +388,10 @@
 </section>
 
 <style>
-  /* As SettingsPage's: frosted panes on the frosted modal. */
-  .group-card {
-    margin-bottom: 16px;
-    border-radius: var(--r-card);
-    background: var(--glass-bg);
-    box-shadow:
-      inset 0 1px 0 var(--glass-edge),
-      0 0 0 1px var(--glass-ring),
-      var(--shadow-sm);
-  }
-  .srow {
-    display: flex;
-    align-items: center;
-    gap: 24px;
-    padding: 13px 16px;
-    border-top: 1px solid var(--line);
-  }
-  .srow:first-child {
-    border-top: 0;
-  }
-  .l {
-    display: block;
-    flex: 1;
-    min-width: 0;
-  }
-  .l :global(b) {
-    display: block;
-    font-weight: 500;
-  }
-  .l > span {
-    display: block;
-    margin-top: 1px;
-    font-size: 12.5px;
-    color: var(--fg-3);
-  }
   .grp + .grp {
     border-top: 1px solid var(--line);
   }
   .rrow {
-    display: flex;
-    align-items: center;
-    gap: 20px;
     padding: 7px 10px 7px 16px;
   }
   .rrow:last-child {
@@ -437,21 +399,6 @@
   }
   .rrow.off .l {
     opacity: 0.5;
-  }
-  .verdicts button {
-    display: inline-flex;
-    align-items: center;
-    gap: 4px;
-    height: 24px;
-    padding: 0 10px;
-    font-size: 12px;
-  }
-  .verdicts button:disabled {
-    color: var(--fg-4);
-    cursor: default;
-  }
-  .verdicts button.block[aria-checked='true'] {
-    color: var(--danger);
   }
   /* An avatar choice: a ring around the one picked. */
   .swatch {
