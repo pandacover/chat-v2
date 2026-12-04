@@ -13,7 +13,12 @@ export default defineConfig({
     // A property read whose value is unused is dropped. Effect's Schema left `globalThis.FormData;`
     // at the top level, and reading it loads Node's fetch (undici) while the app starts: about a
     // third of the time the main bundle took to run, for nothing used before the first request.
-    build: { rollupOptions: { treeshake: { propertyReadSideEffects: false } } }
+    build: {
+      rollupOptions: {
+        input: { index: resolve(__dirname, 'src/main/index.ts'), boot: resolve(__dirname, 'src/main/boot.ts') },
+        treeshake: { propertyReadSideEffects: false }
+      }
+    }
   },
   preload: {
     resolve: { alias: shared },
