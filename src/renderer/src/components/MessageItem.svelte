@@ -3,7 +3,7 @@
   import { untrack } from 'svelte'
   import { parseContentCached, type ContentBlock } from '@shared/artifacts'
   import { modelName } from '@shared/models'
-  import { splitSteps, type Step } from '@shared/steps'
+  import { approvalOf, splitSteps, withApprovals, type Step } from '@shared/steps'
   import { stopShortcutLabel } from '@shared/computer'
   import { isMac } from '@/lib/keys'
   import ComputerWaitCard from './ComputerWaitCard.svelte'
@@ -11,6 +11,7 @@
   import { meter } from '@/lib/meter.svelte'
   import PauseCard from './PauseCard.svelte'
   import StepList from './StepList.svelte'
+  import ApprovedMark from './ApprovedMark.svelte'
   import type { Attachment, Job, PathNode } from '@shared/types'
   import BotAvatar from './BotAvatar.svelte'
   import { collapse, fade, fly } from '@/lib/motion'
@@ -58,12 +59,13 @@
   // Lines animate only when they arrive while you watch, never on history or a backfill.
   const live = $derived(streaming && app.liveIds.has(message.id))
   // Browser steps are their own blocks; artifacts are parsed out of the prose between them.
-  type Block = ContentBlock | { type: 'steps'; steps: Step[] }
+  // An approval a bot gave for the user stands on its own, where its card would have been.
+  type Block = ContentBlock | { type: 'steps'; steps: Step[] } | { type: 'approved'; step: Step }
   const blocks = $derived<Block[]>(
     message.role === 'assistant'
       ? splitSteps(message.content).flatMap((seg, i): readonly Block[] =>
           // Keyed by where the text is, so the reply being written replaces its cached parse.
-          seg.type === 'steps' ? [seg] : parseContentCached(seg.content, seg.content === message.content ? message.id : `${message.id}:${i}`)
+          seg.type === 'steps' ? withApprovals(seg.steps) : parseContentCached(seg.content, seg.content === message.content ? message.id : `${message.id}:${i}`)
         )
       : []
   )
@@ -74,7 +76,10 @@
   // Tomo's own conversation never uses the computer: that work runs in a job's thread.
   const computerRun = $derived(streaming && !primary && app.chat.computerEnabled && app.computerSupported)
   /** The computer tool this reply runs now; while a card asks something, the card says it. */
-  const doing = $derived(streaming && !wait ? (app.computerDoing.get(message.id) ?? null) : null)
+  const now = $derived(streaming && !wait ? (app.computerDoing.get(message.id) ?? null) : null)
+  /** A bot deciding an approval for the user, where its card would have been; not a computer step. */
+  const approving = $derived(now?.approving ? now : null)
+  const doing = $derived(approving ? null : now)
   /**
    * The wait the card shows. A Show-me step that ends is held WAIT_HOLD ms (inert), so a next step
    * that follows at once updates the same card instead of folding it away and back in.
@@ -313,6 +318,9 @@
     {#each blocks as block, i (i)}
       {#if block.type === 'text'}
         <Markdown source={block.content} streaming={streaming && i === blocks.length - 1} live={live && i === blocks.length - 1} />
+      {:else if block.type === 'approved'}
+        {@const a = approvalOf(block.step)}
+        {#if a}<ApprovedMark by={a.by} action={a.action} why={a.why} live={live && i === blocks.length - 1} />{/if}
       {:else if block.type === 'steps'}
         <StepList steps={block.steps} {live} running={streaming && i === blocks.length - 1} done={!streaming} doing={i === blocks.length - 1 ? doing : null} {browsing} />
       {:else}
@@ -363,6 +371,8 @@
 
     {#if shownWait}
       <ComputerWaitCard wait={shownWait} held={waitHeld} />
+    {:else if approving}
+      <ApprovedMark by={approving.approving!} action={approving.label} pending live />
     {:else if placeholder}
       <StepList steps={[]} live running {doing} {browsing} />
     {:else if streaming && blocks.length === 0 && !reconnecting}

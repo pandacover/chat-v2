@@ -997,7 +997,7 @@ export class Chat extends Context.Service<
       // Tomo approving for the user (agent/deputy.ts): on a job whose approvals the user handed to it,
       // each approval its threads ask for comes here first. Tomo approves what the user's words and
       // the task cover (a step line in the reply says so, and why); the rest goes to the user's card.
-      computer.setDeputy(async (request, signal) => {
+      computer.setDeputy(async (request, signal, deciding) => {
         if (!deputyMayAnswer(request.kind)) return null
         const found = Effect.runSync(
           db
@@ -1021,6 +1021,7 @@ export class Chat extends Context.Service<
         const leave = (why: string) => ({ approved: false as const, note: `${found.primary.name} left this one to you: ${why}` })
         if (!model) return leave('it has no OpenAI model to decide with.')
         const context = { name: found.primary.name, words: found.words, job: found.job, bot: found.bot.name, task: found.task }
+        deciding?.(found.primary.name)
         const answer = await Effect.runPromise(ask(model, deputyInstructions(found.primary.name), deputyPrompt(context, request), '45 seconds'), { signal })
           .then(parseDeputy)
           .catch(() => null)
@@ -1028,7 +1029,7 @@ export class Chat extends Context.Service<
         if (!answer) return leave("it couldn't decide.")
         if (!answer.approve) return leave(answer.why || "your words to it don't clearly cover this.")
         await replySteps
-          .get(request.owner.messageId)?.({ tool: 'team_deputy', label: `${found.primary.name} approved for you: ${request.title}`, ok: true, ...(answer.why ? { detail: answer.why } : {}) })
+          .get(request.owner.messageId)?.({ tool: 'team_deputy', label: `${found.primary.name} approved for you: ${request.title}`, ok: true, by: found.primary.name, ...(answer.why ? { detail: answer.why } : {}) })
           .catch(() => undefined)
         return { approved: true }
       })

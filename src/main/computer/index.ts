@@ -178,6 +178,13 @@ const make = (o: ComputerUseOptions): ComputerUseApi => {
       draw()
     }
   })
+  /** What each reply is doing now, as the window was last told. */
+  const doingNow = new Map<string, ComputerDoing>()
+  const emitDoing = (e: { sessionId: string; messageId: string; doing: ComputerDoing | null }) => {
+    if (e.doing) doingNow.set(e.messageId, e.doing)
+    else doingNow.delete(e.messageId)
+    for (const f of doingListeners) f(e)
+  }
   let deputy: Deputy | null = null
   /**
    * An approval: Tomo answers it first where the user let it approve for them (and `kind` says
@@ -188,7 +195,17 @@ const make = (o: ComputerUseOptions): ComputerUseApi => {
       const d = deputy
       let shown = detail
       if (d && kind) {
-        const answer = yield* Effect.tryPromise((signal) => d({ owner, title, detail, kind }, signal)).pipe(Effect.orElseSucceed(() => null))
+        // While the bot decides, the reply says so (unless a tool's own line is up there).
+        let marked = false
+        const deciding = (by: string) => {
+          if (doingNow.has(owner.messageId)) return
+          marked = true
+          emitDoing({ ...owner, doing: { label: title, quiet: true, approving: by } })
+        }
+        const answer = yield* Effect.tryPromise((signal) => d({ owner, title, detail, kind }, signal, deciding)).pipe(
+          Effect.orElseSucceed(() => null),
+          Effect.ensuring(Effect.sync(() => marked && doingNow.get(owner.messageId)?.approving && emitDoing({ ...owner, doing: null })))
+        )
         if (answer?.approved) return true
         if (answer) shown = `${answer.note}\n\n${detail}`.trim()
       }
@@ -328,7 +345,7 @@ const make = (o: ComputerUseOptions): ComputerUseApi => {
         if (d) now = { messageId: owner.messageId, text: stepText(d, NOTCH_MAX) }
         else if (now?.messageId === owner.messageId) now = null
         draw()
-        for (const f of doingListeners) f({ ...owner, doing: d })
+        emitDoing({ ...owner, doing: d })
       }
       if (d) send()
       else void lastLine.then(send)

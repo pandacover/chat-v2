@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 import { parseContent, parseContentCached } from '../src/shared/artifacts'
 import { makeLineBuffer } from '../src/shared/lines'
-import { splitSteps, stepLine, summarizeSteps } from '../src/shared/steps'
+import { approvalOf, splitSteps, stepLine, summarizeSteps, withApprovals } from '../src/shared/steps'
 import { normalizeSettings, DEFAULT_SETTINGS } from '../src/main/services/SettingsStore'
 import { classify } from '../src/main/services/Attachments'
 import { cleanTitle } from '../src/main/services/Chat'
@@ -190,6 +190,24 @@ describe('steps', () => {
     expect(segments[1]).toMatchObject({ steps: [{ label: 'Opened example.com' }, { label: 'Clicked “Buy”' }] })
     expect(summarizeSteps(content)).toBe('Let me look.\n[Used the browser: Opened example.com; Clicked “Buy”]\nDone.')
     expect(summarizeSteps(stepLine({ tool: 'memory_recall', label: 'Recalled “Kyoto”', ok: true }))).toBe('[Used memory: Recalled “Kyoto”]')
+  })
+
+  test('an approval a bot gave for the user stands on its own, in order, with who, what and why', () => {
+    const content = [
+      stepLine({ tool: 'team_message', label: 'Asked Builder', ok: true }),
+      stepLine({ tool: 'team_deputy', label: 'Tomo approved for you: Ask Builder to write the notes', ok: true, by: 'Tomo', detail: 'You let me approve this job.' }),
+      stepLine({ tool: 'team_message', label: 'Builder answered', ok: true })
+    ].join('\n')
+    const [run] = splitSteps(content)
+    const parts = withApprovals(run!.type === 'steps' ? run!.steps : [])
+    expect(parts.map((p) => p.type)).toEqual(['steps', 'approved', 'steps'])
+    expect(parts[1]!.type === 'approved' && approvalOf(parts[1]!.step)).toEqual({ by: 'Tomo', action: 'Ask Builder to write the notes', why: 'You let me approve this job.' })
+    // A step saved before steps carried who approved: read from its label.
+    expect(approvalOf({ tool: 'team_deputy', label: 'Kit approved for you: Run tests', ok: true })).toEqual({ by: 'Kit', action: 'Run tests', why: null })
+    expect(approvalOf({ tool: 'team_message', label: 'Asked Builder', ok: true })).toBeNull()
+    // A run with no approval is left as it is.
+    const plain = [{ tool: 'browser_click', label: 'Clicked', ok: true }]
+    expect(withApprovals(plain)).toEqual([{ type: 'steps', steps: plain }])
   })
 
   test('text without steps is one segment, and blank text none', () => {
