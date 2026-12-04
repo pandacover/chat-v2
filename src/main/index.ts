@@ -171,6 +171,7 @@ const agentDeps = (root: string, chatgpt: ChatGpt['Service']): AgentDeps => {
     clientApp: `tomo/${app.getVersion()}`,
     chatgptToken: () => chatgpt.token(),
     chatgptInvalidate: () => chatgpt.invalidate(),
+    chatgptRefresh: () => chatgpt.refresh(),
     // Electron's network stack: system proxies and certificates, as the browser uses them.
     fetch: (url, init) => net.fetch(url, init),
     trackProcess: (child) => void trackChild(child)

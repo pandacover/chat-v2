@@ -364,6 +364,21 @@ describe('ChatGptSession', () => {
     expect(tokenRequests.length).toBe(1)
   })
 
+  test('refreshNow gets a new token even when the saved one looks fresh, sharing one refresh', async () => {
+    let n = 0
+    tokenHandler = async () => {
+      n++
+      await Bun.sleep(20)
+      return { status: 200, body: { access_token: `at-now-${n}`, refresh_token: `rt-now-${n}`, expires_in: 3600 } }
+    }
+    const store = memStore(creds())
+    const s = new ChatGptSession(store, noBrowser)
+    expect(await Promise.all([s.refreshNow(), s.refreshNow()])).toEqual(['at-now-1', 'at-now-1'])
+    expect(tokenRequests.length).toBe(1)
+    expect(store.current()?.refreshToken).toBe('rt-now-1')
+    expect(await s.token()).toBe('at-now-1')
+  })
+
   test('a transient failure keeps the still-valid token and backs off', async () => {
     tokenHandler = () => ({ status: 503, body: {} })
     const s = new ChatGptSession(memStore(creds({ expiresAt: Date.now() + 60_000 })), noBrowser)

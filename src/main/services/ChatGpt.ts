@@ -65,6 +65,8 @@ export class ChatGpt extends Context.Service<
     readonly signOut: Effect.Effect<void>
     /** A valid access token for a reply (refreshed as needed). */
     readonly token: () => Promise<string>
+    /** A new access token now: the API refused the current one before its expiry time. */
+    readonly refresh: () => Promise<string>
     /** The sign-in was refused by OpenAI (disconnected): drop it, so Settings asks to sign in again. */
     readonly invalidate: () => void
   }
@@ -110,6 +112,7 @@ export const makeChatGpt = (file: string, cipher: SecretCipher, deps: AuthDeps):
     cancel: () => pending?.abort(),
     signOut: Effect.promise(() => session.signOut().catch(() => false)).pipe(Effect.asVoid),
     token: () => session.token(),
+    refresh: () => session.refreshNow(),
     invalidate: () => session.invalidate()
   })
 }

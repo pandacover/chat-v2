@@ -11,7 +11,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js'
 import { BUILTINS } from './builtins'
-import { ApiError, abortError, sleep, streamResponse, type ClientOptions, type ResponseEvent } from './client'
+import { ApiError, abortError, backoff, sleep, streamResponse, type ClientOptions, type ResponseEvent } from './client'
 import { SEARCH_HINT } from './mcp'
 import { costOf, reasonsAlways } from './pricing'
 import { chainOf, inputOf, readEntries, sessionFile, SessionWriter, type Entry, type Item } from './sessions'
@@ -42,6 +42,13 @@ const CONNECT_TIMEOUT_MS = 30_000
 const FIRST_CALL_WAIT_MS = 5_000
 /** A tool call on an in-process server, or a user's server with no timeout of its own. */
 const TOOL_TIMEOUT_MS = 24 * 60 * 60 * 1000
+/** How many times one model call's stream is tried again after it broke (dropped or went quiet). */
+const MAX_STREAM_RETRIES = 5
+/** Told to the model when its reply's stream broke and the call goes again from what was shown. */
+const CONTINUE_NOTE =
+  'Your reply above was cut off by a network error. Continue it from exactly where it stopped: do not repeat any of it and do not mention the interruption.'
+/** An assistant message holding `text`, as the API takes it back. */
+const assistantText = (text: string): Item => ({ type: 'message', role: 'assistant', content: [{ type: 'output_text', text, annotations: [] }] })
 
 // ---------- a queue the query's messages go through ----------
 
@@ -90,6 +97,11 @@ interface Server {
   external: boolean
   timeout: number
   close: () => Promise<void>
+  /** The user's server went away since it connected (its process exited, its connection dropped). */
+  lost?: boolean
+  /** Set once the query closes it, so its own close isn't taken for the server going away. */
+  closing?: boolean
+  reconnect?: () => Promise<void>
 }
 
 const withTimeout = <T>(p: Promise<T>, ms: number, what: string) =>
@@ -100,6 +112,13 @@ const withTimeout = <T>(p: Promise<T>, ms: number, what: string) =>
       (e) => (clearTimeout(t), reject(e))
     )
   })
+
+/** An MCP call that failed because the connection to its server went away (not the tool failing). */
+const connectionLost = (e: unknown) => {
+  const err = e as { code?: number; message?: string }
+  // -32000 is the SDK's ConnectionClosed; a transport that is gone says "Not connected".
+  return err?.code === -32000 || /not connected|connection closed|socket hang up|ECONNRESET|EPIPE|fetch failed/i.test(err?.message ?? '')
+}
 
 const needsAuth = (e: unknown) => {
   const err = e as { name?: string; code?: number; message?: string }
@@ -119,7 +138,8 @@ const connectServer = (name: string, config: McpServerConfig, deferred: boolean,
     close: async () => {}
   }
   let stderr = ''
-  const run = async () => {
+  /** A connected client: the in-process server's pair, or a new transport to the user's server. */
+  const connect = async () => {
     const client = new Client({ name: 'tomo', version: VERSION }, { capabilities: {} })
     if (config.type === 'sdk') {
       const [ours, theirs] = InMemoryTransport.createLinkedPair()
@@ -151,10 +171,29 @@ const connectServer = (name: string, config: McpServerConfig, deferred: boolean,
         transport = stdio
       }
       s.close = async () => {
+        s.closing = true
         await client.close().catch(() => undefined)
+      }
+      // The server going away (it exited, the connection dropped) is noted, so the next call reconnects.
+      client.onclose = () => {
+        if (s.client === client && !s.closing) s.lost = true
       }
       await withTimeout(client.connect(transport), timeoutMs, `Connecting to ${name}`)
     }
+    return client
+  }
+  /** Starts the user's server again after it went away; one reconnect at a time. */
+  let reconnecting: Promise<void> | null = null
+  s.reconnect = () =>
+    (reconnecting ??= (async () => {
+      const old = s.client
+      s.client = null
+      await old?.close().catch(() => undefined)
+      s.client = await connect()
+      s.lost = false
+    })().finally(() => (reconnecting = null)))
+  const run = async () => {
+    const client = await connect()
     s.client = client
     s.serverInfo = client.getServerVersion() ? { name: client.getServerVersion()!.name, version: client.getServerVersion()!.version } : undefined
     const listed: Array<{ name: string; description?: string; inputSchema: Record<string, unknown>; annotations?: Record<string, unknown>; _meta?: Record<string, unknown> }> = []
@@ -347,7 +386,7 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
   let parent: string | null = chain.at(-1)?.uuid ?? null
   let cost = baseCost
   const loaded = new Set(chain.flatMap((e) => e.loaded ?? []))
-  const record = (kind: Entry['kind'], items: Item[], uuid: string = randomUUID(), extra: Pick<Entry, 'error' | 'failed'> = {}) => {
+  const record = (kind: Entry['kind'], items: Item[], uuid: string = randomUUID(), extra: Pick<Entry, 'error' | 'failed' | 'running'> = {}) => {
     const e: Entry = { uuid, parentUuid: parent, kind, items, cost, ...extra, ...(loaded.size > 0 ? { loaded: [...loaded] } : {}), at: new Date().toISOString() }
     chain.push(e)
     parent = uuid
@@ -415,25 +454,39 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
     const blocked = Array.isArray(input.blocked_domains) ? (input.blocked_domains as string[]) : []
     let text = ''
     const sources = new Map<string, string>()
-    for await (const e of streamResponse(
-      {
-        model,
-        instructions: `Search the web and report what you find, concisely and factually, citing sources.${blocked.length ? ` Leave out results from: ${blocked.join(', ')}.` : ''}`,
-        input: [{ role: 'user', content: [{ type: 'input_text', text: q }] }],
-        tools: [{ type: 'web_search', ...(allowed.length ? { filters: { allowed_domains: allowed } } : {}) }],
-        reasoning: { effort: reasonsAlways(model) ? 'low' : 'none' }
-      },
-      clientOptions(signal)
-    )) {
-      if (e.type === 'response.output_text.delta') text += String(e.delta ?? '')
-      if (e.type === 'response.output_text.annotation.added') {
-        const a = e.annotation as { type?: string; url?: string; title?: string }
-        if (a?.type === 'url_citation' && a.url) sources.set(a.url, a.title ?? a.url)
+    // A search only reads, so a stream that breaks is simply run again, from the start.
+    for (let attempt = 0; ; attempt++) {
+      text = ''
+      sources.clear()
+      try {
+        await searchOnce()
+        break
+      } catch (e) {
+        if (signal.aborted || attempt >= 3 || (e instanceof ApiError && !e.retryable)) throw e
+        await sleep(backoff(attempt + 1, e instanceof ApiError ? e.retryAfter : null), signal)
       }
-      if (e.type === 'response.completed') {
-        for (const item of ((e.response as { output?: Item[] })?.output ?? []) as Item[])
-          for (const part of (item.content as Array<{ annotations?: Array<{ type: string; url?: string; title?: string }> }>) ?? [])
-            for (const a of part.annotations ?? []) if (a.type === 'url_citation' && a.url) sources.set(a.url, a.title ?? a.url)
+    }
+    async function searchOnce() {
+      for await (const e of streamResponse(
+        {
+          model,
+          instructions: `Search the web and report what you find, concisely and factually, citing sources.${blocked.length ? ` Leave out results from: ${blocked.join(', ')}.` : ''}`,
+          input: [{ role: 'user', content: [{ type: 'input_text', text: q }] }],
+          tools: [{ type: 'web_search', ...(allowed.length ? { filters: { allowed_domains: allowed } } : {}) }],
+          reasoning: { effort: reasonsAlways(model) ? 'low' : 'none' }
+        },
+        clientOptions(signal)
+      )) {
+        if (e.type === 'response.output_text.delta') text += String(e.delta ?? '')
+        if (e.type === 'response.output_text.annotation.added') {
+          const a = e.annotation as { type?: string; url?: string; title?: string }
+          if (a?.type === 'url_citation' && a.url) sources.set(a.url, a.title ?? a.url)
+        }
+        if (e.type === 'response.completed') {
+          for (const item of ((e.response as { output?: Item[] })?.output ?? []) as Item[])
+            for (const part of (item.content as Array<{ annotations?: Array<{ type: string; url?: string; title?: string }> }>) ?? [])
+              for (const a of part.annotations ?? []) if (a.type === 'url_citation' && a.url) sources.set(a.url, a.title ?? a.url)
+        }
       }
     }
     const list = [...sources].map(([url, title]) => `- ${title}: ${url}`).join('\n')
@@ -486,11 +539,7 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
       } else {
         const server = servers.find((s) => s.name === def.server)
         if (!server?.client) throw new Error(`${def.server} isn't connected.`)
-        const r = (await server.client.callTool({ name: def.mcpName!, arguments: input }, undefined, {
-          signal: step.signal,
-          timeout: server.timeout,
-          resetTimeoutOnProgress: true
-        })) as CallToolResult
+        const r = await callMcp(server, def, input)
         blocks = blocksOfMcp(r)
         isError = r.isError === true
         response = r
@@ -520,6 +569,27 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
       tool_response: response
     })
     return applyHooks(finish(blocks, isError, { loaded: loadedNow }), answers)
+  }
+
+  /**
+   * A call on an MCP server. A user's server that went away is started again first. One that goes
+   * away during the call is started again and the call repeated only when the tool only reads; a
+   * call that may change things isn't repeated, and the model is told it may have taken effect.
+   */
+  const callMcp = async (server: Server, def: ToolDef, input: Record<string, unknown>): Promise<CallToolResult> => {
+    const once = () => server.client!.callTool({ name: def.mcpName!, arguments: input }, undefined, { signal: step.signal, timeout: server.timeout, resetTimeoutOnProgress: true }) as Promise<CallToolResult>
+    const reconnect = () => withTimeout(server.reconnect!(), CONNECT_TIMEOUT_MS, `Reconnecting to ${server.name}`)
+    if (server.external && server.lost && server.reconnect) await reconnect()
+    try {
+      return await once()
+    } catch (e) {
+      if (step.signal.aborted || !server.external || !server.reconnect || !connectionLost(e)) throw e
+      // Never sent (the connection was already gone): safe to send again whatever the tool does.
+      const sent = !/not connected/i.test((e as Error)?.message ?? '')
+      if (sent && !def.readOnly) throw new Error(`${server.name} disconnected during this call, so it may or may not have taken effect. Check before running it again.`)
+      await reconnect()
+      return await once()
+    }
   }
 
   /** What hooks said: context for the model rides along with the result; continue: false stops the reply. */
@@ -566,29 +636,62 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
     let incomplete: string | null = null
     let id: string = randomUUID()
     let block = -1
-    let streamedText = false
+    /** All the text the user has seen stream in for this call, across dropped connections. */
+    let shown = ''
+    /**
+     * After a drop mid-text the call goes again as a continuation of what was shown (the API keeps
+     * nothing between calls: store is false). `tail` is that text; until the new stream has clearly
+     * gone past it (`checking`), its text is held back, so a model that starts over isn't shown twice.
+     */
+    let tail = ''
+    let checking = false
+    let pending = ''
+    let resumedBlock = false
     // The client retries a request that fails before its stream opens. A stream that breaks after
-    // opening is tried again here, but only before any text reached the user: after, it can't be taken back.
+    // opening is tried again here: from scratch before any text was shown, as a continuation after.
     for (let attempt = 0; ; attempt++) {
       let opened = false
       try {
         for await (const e of streamResponse(body, { ...clientOptions(step.signal), onOpen: () => (opened = true) })) {
           handleEvent(e)
         }
+        // A continuation that only repeated what was shown has nothing new to add.
+        checking = false
+        pending = ''
         break
       } catch (err) {
-        if (step.signal.aborted || !opened || streamedText || attempt >= 4) throw err
+        if (step.signal.aborted || !opened || attempt >= MAX_STREAM_RETRIES) throw err
         // A dropped connection mid-stream may surface as a plain error rather than an ApiError.
         if (err instanceof ApiError && !err.retryable) throw err
         items.length = 0
-        block = -1
+        if (shown) {
+          tail = shown
+          checking = true
+          pending = ''
+          resumedBlock = false
+          body.input = [...inputOf(chain), assistantText(tail), { type: 'message', role: 'developer', content: [{ type: 'input_text', text: CONTINUE_NOTE }] }]
+        } else block = -1
         out.push({ type: 'system', subtype: 'api_retry', attempt: attempt + 1, error: (err as Error)?.message ?? String(err), session_id: sessionId, uuid: randomUUID() })
-        await sleep(Math.min(1000 * 2 ** attempt, 15_000), step.signal)
+        await sleep(backoff(attempt + 1, err instanceof ApiError ? err.retryAfter : null), step.signal)
       }
+    }
+    function showDelta(delta: string) {
+      if (!delta) return
+      shown += delta
+      if (!o.includePartialMessages) return
+      out.push({
+        type: 'stream_event',
+        event: { type: 'content_block_delta', index: Math.max(0, block), delta: { type: 'text_delta', text: delta } },
+        parent_tool_use_id: null,
+        uuid: randomUUID(),
+        session_id: sessionId
+      })
     }
     function handleEvent(e: ResponseEvent) {
       if (e.type === 'response.created') id = String((e.response as { id?: string })?.id ?? id)
       else if (e.type === 'response.content_part.added' && (e.part as { type?: string })?.type === 'output_text') {
+        // The first text of a continuation carries on the block already shown.
+        if (tail && !resumedBlock) return void (resumedBlock = true)
         if (!o.includePartialMessages) return
         block++
         out.push({
@@ -600,15 +703,13 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
         })
       } else if (e.type === 'response.output_text.delta') {
         const delta = String(e.delta ?? '')
-        if (!delta || !o.includePartialMessages) return
-        streamedText = true
-        out.push({
-          type: 'stream_event',
-          event: { type: 'content_block_delta', index: Math.max(0, block), delta: { type: 'text_delta', text: delta } },
-          parent_tool_use_id: null,
-          uuid: randomUUID(),
-          session_id: sessionId
-        })
+        if (!delta) return
+        if (!checking) return showDelta(delta)
+        pending += delta
+        if (pending.length < tail.length && tail.startsWith(pending)) return
+        checking = false
+        showDelta(pending.startsWith(tail) ? pending.slice(tail.length) : pending)
+        pending = ''
       } else if (e.type === 'response.output_item.done') {
         items.push(e.item as Item)
       } else if (e.type === 'response.completed' || e.type === 'response.incomplete') {
@@ -617,6 +718,19 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
         if (Array.isArray(r?.output) && r.output.length > 0) items.splice(0, items.length, ...r.output)
         usage = usageOf(r?.usage)
         if (e.type === 'response.incomplete') incomplete = r?.incomplete_details?.reason ?? 'incomplete'
+      }
+    }
+    // A continued reply is one message: what was shown before the drop, then what came after it.
+    if (tail) {
+      const first = items.findIndex((i) => i.type === 'message')
+      if (first < 0) items.unshift(assistantText(tail))
+      else {
+        const parts = (items[first]!.content as Array<{ type: string; text?: string }>) ?? []
+        const p = parts.findIndex((c) => c.type === 'output_text')
+        const said = p >= 0 ? (parts[p]!.text ?? '') : ''
+        const rest = said.startsWith(tail) ? said.slice(tail.length) : tail.startsWith(said) ? '' : said
+        const content = p >= 0 ? parts.map((c, n) => (n === p ? { ...c, text: tail + rest } : c)) : [{ type: 'output_text', text: tail, annotations: [] }, ...parts]
+        items[first] = { ...items[first]!, content }
       }
     }
     // Items go back as the API sent them, less what it won't take as input.
@@ -718,19 +832,27 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
         out.push(result({ subtype: 'error_during_execution', is_error: true, result: '', errors: ['The reply was interrupted.'] }, turns, usage))
         return
       }
-      // Calls that only read run side by side; any other call runs alone, in order.
+      // Calls that only read run side by side; any other call runs alone, in order. Each result is
+      // saved as it comes, and a call that can change things is noted on disk before it starts, so
+      // after a crash the model hears which actions finished and which may have (sessions.ts inputOf).
       const outcomes: CallOutcome[] = []
-      if (call.calls.every((c) => c.def?.readOnly)) outcomes.push(...(await Promise.all(call.calls.map(callTool))))
-      else for (const c of call.calls) outcomes.push(await callTool(c))
+      let last: Entry | null = null
+      const save = (r: CallOutcome) => {
+        for (const t of r.loaded) loaded.add(t.name)
+        last = record('tools', [r.item], undefined, r.block.is_error ? { failed: [r.block.tool_use_id] } : {})
+        return r
+      }
+      const journaled = async (c: CallResult['calls'][number]) => {
+        if (!c.def?.readOnly && writer) {
+          record('tools', [], undefined, { running: [c.call_id] })
+          await writer.flush().catch(() => undefined)
+        }
+        return save(await callTool(c))
+      }
+      if (call.calls.every((c) => c.def?.readOnly)) outcomes.push(...(await Promise.all(call.calls.map(journaled))))
+      else for (const c of call.calls) outcomes.push(await journaled(c))
       if (userAbort.signal.aborted) throw abortError()
-      for (const r of outcomes) for (const t of r.loaded) loaded.add(t.name)
-      const failed = outcomes.filter((r) => r.block.is_error).map((r) => r.block.tool_use_id)
-      const u = record(
-        'tools',
-        outcomes.map((r) => r.item),
-        undefined,
-        failed.length > 0 ? { failed } : {}
-      )
+      const u = last ?? record('tools', [])
       out.push({ type: 'user', message: { role: 'user', content: outcomes.map((r) => r.block) }, parent_tool_use_id: null, uuid: u.uuid, session_id: sessionId })
       if (interrupted) {
         out.push(result({ subtype: 'error_during_execution', is_error: true, result: '', errors: ['The reply was interrupted.'] }, turns, usage))

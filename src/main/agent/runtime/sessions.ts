@@ -21,6 +21,11 @@ export interface Entry {
   error?: string
   /** Tool calls in a 'tools' entry whose result was an error, by call id. */
   failed?: string[]
+  /**
+   * Tool calls about to run, by call id: written (and flushed) before a call that can change things
+   * starts, so a crash before its result is saved leaves a record that it may have run.
+   */
+  running?: string[]
   /** Deferred tools loaded so far (ToolSearch), by name. */
   loaded?: string[]
   at: string
@@ -59,6 +64,10 @@ export const chainOf = (entries: Entry[], at?: string): Entry[] => {
   return chain.reverse()
 }
 
+/** What the model is told of a call that had started when the reply stopped (the app quit or crashed) and has no result. */
+export const INTERRUPTED_RUNNING =
+  'This tool call had started when the reply stopped (the app quit or crashed) and its result was lost, so it may or may not have taken effect. Check whether it did before running it again.'
+
 /**
  * The conversation a chain holds, ready to send: a tool call whose result never came (the reply
  * stopped in between) gets one saying so, and a result with no call is dropped, since the API
@@ -66,6 +75,7 @@ export const chainOf = (entries: Entry[], at?: string): Entry[] => {
  */
 export const inputOf = (chain: Entry[]): Item[] => {
   const items = chain.flatMap((e) => e.items)
+  const started = new Set(chain.flatMap((e) => e.running ?? []))
   const calls = new Set(items.filter((i) => i.type === 'function_call').map((i) => i.call_id as string))
   const outputs = new Set(items.filter((i) => i.type === 'function_call_output').map((i) => i.call_id as string))
   const out: Item[] = []
@@ -79,7 +89,7 @@ export const inputOf = (chain: Entry[]): Item[] => {
     for (const c of items.slice(0, n + 1).reverse()) {
       if (c.type !== 'function_call') break
       if (outputs.has(c.call_id as string)) continue
-      out.push({ type: 'function_call_output', call_id: c.call_id, output: 'The user stopped the reply before this tool call ran.' })
+      out.push({ type: 'function_call_output', call_id: c.call_id, output: started.has(c.call_id as string) ? INTERRUPTED_RUNNING : 'The user stopped the reply before this tool call ran.' })
       outputs.add(c.call_id as string)
     }
   }
