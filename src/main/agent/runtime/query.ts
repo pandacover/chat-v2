@@ -29,6 +29,7 @@ import type {
   SDKAssistantMessageError,
   SDKMessage,
   SDKResultMessage,
+  SDKStreamEvent,
   SDKUserMessage,
   ToolResultBlock,
   ToolUseBlock,
@@ -414,6 +415,9 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
     return visible
   }
 
+  const retried = (attempt: number, error: string) => out.push({ type: 'system', subtype: 'api_retry', attempt, error, session_id: sessionId, uuid: randomUUID() })
+  const streamEvent = (event: SDKStreamEvent['event']) => out.push({ type: 'stream_event', event, parent_tool_use_id: null, uuid: randomUUID(), session_id: sessionId })
+
   const clientOptions = (signal: AbortSignal): ClientOptions => {
     if (!o.credentials) throw new ApiError('authentication_failed', 'Not signed in: add an OpenAI API key or sign in with ChatGPT.')
     return {
@@ -422,7 +426,7 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
       ...(o.fetch ? { fetch: o.fetch } : {}),
       ...(o.clientApp ? { clientApp: o.clientApp } : {}),
       signal,
-      onRetry: (attempt, why) => out.push({ type: 'system', subtype: 'api_retry', attempt, error: why, session_id: sessionId, uuid: randomUUID() })
+      onRetry: retried
     }
   }
 
@@ -683,21 +687,14 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
           resumedBlock = false
           body.input = [...inputOf(chain), assistantText(tail), { type: 'message', role: 'developer', content: [{ type: 'input_text', text: CONTINUE_NOTE }] }]
         } else block = -1
-        out.push({ type: 'system', subtype: 'api_retry', attempt: attempt + 1, error: (err as Error)?.message ?? String(err), session_id: sessionId, uuid: randomUUID() })
+        retried(attempt + 1, (err as Error)?.message ?? String(err))
         await sleep(backoff(attempt + 1, err instanceof ApiError ? err.retryAfter : null), step.signal)
       }
     }
     function showDelta(delta: string) {
       if (!delta) return
       shown += delta
-      if (!o.includePartialMessages) return
-      out.push({
-        type: 'stream_event',
-        event: { type: 'content_block_delta', index: Math.max(0, block), delta: { type: 'text_delta', text: delta } },
-        parent_tool_use_id: null,
-        uuid: randomUUID(),
-        session_id: sessionId
-      })
+      if (o.includePartialMessages) streamEvent({ type: 'content_block_delta', index: Math.max(0, block), delta: { type: 'text_delta', text: delta } })
     }
     function handleEvent(e: ResponseEvent) {
       if (e.type === 'response.created') id = String((e.response as { id?: string })?.id ?? id)
@@ -706,13 +703,7 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
         if (tail && !resumedBlock) return void (resumedBlock = true)
         if (!o.includePartialMessages) return
         block++
-        out.push({
-          type: 'stream_event',
-          event: { type: 'content_block_start', index: block, content_block: { type: 'text', text: '' } },
-          parent_tool_use_id: null,
-          uuid: randomUUID(),
-          session_id: sessionId
-        })
+        streamEvent({ type: 'content_block_start', index: block, content_block: { type: 'text', text: '' } })
       } else if (e.type === 'response.output_text.delta') {
         const delta = String(e.delta ?? '')
         if (!delta) return
@@ -784,13 +775,26 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
     const usage = zeroUsage()
     let turns = 0
     let lastText = ''
-    const entry = record('user', [{ type: 'message', role: 'user', content: userParts(user.message.content) }], user.uuid)
-    void entry
+    const finish = (r: Parameters<typeof result>[0]) => out.push(result(r, turns, usage))
+    const interruptedEnd = () => finish({ subtype: 'error_during_execution', is_error: true, result: '', errors: ['The reply was interrupted.'] })
+    /** A model call that failed or stopped early: an assistant message saying so, then the result. */
+    const failedCall = (message: string, error: SDKAssistantMessageError) => {
+      out.push({
+        type: 'assistant',
+        message: { id: randomUUID(), role: 'assistant', model, content: [{ type: 'text', text: message }] },
+        error,
+        parent_tool_use_id: null,
+        uuid: record('assistant', [], undefined, { error: message }).uuid,
+        session_id: sessionId
+      })
+      finish({ subtype: 'success', is_error: true, result: message })
+    }
+    record('user', [{ type: 'message', role: 'user', content: userParts(user.message.content) }], user.uuid)
     // The user's servers get a moment to connect before the first call goes without their tools.
     if (servers.some((s) => s.status === 'pending')) await Promise.race([Promise.all(servers.map((s) => s.ready)), new Promise((r) => setTimeout(r, FIRST_CALL_WAIT_MS))])
     for (;;) {
       if (o.maxTurns !== undefined && turns >= o.maxTurns) {
-        out.push(result({ subtype: 'error_max_turns', is_error: true, result: '', errors: [`Reached the maximum number of turns (${o.maxTurns})`] }, turns, usage))
+        finish({ subtype: 'error_max_turns', is_error: true, result: '', errors: [`Reached the maximum number of turns (${o.maxTurns})`] })
         return
       }
       turns++
@@ -799,22 +803,8 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
         call = await modelCall()
       } catch (e) {
         if (userAbort.signal.aborted) throw abortError()
-        if (interrupted) {
-          out.push(result({ subtype: 'error_during_execution', is_error: true, result: '', errors: ['The reply was interrupted.'] }, turns, usage))
-          return
-        }
-        const kind: SDKAssistantMessageError = e instanceof ApiError ? e.kind : 'unknown'
-        const message = (e as Error)?.message ?? String(e)
-        out.push({
-          type: 'assistant',
-          message: { id: randomUUID(), role: 'assistant', model, content: [{ type: 'text', text: message }] },
-          error: kind,
-          parent_tool_use_id: null,
-          uuid: record('assistant', [], undefined, { error: message }).uuid,
-          session_id: sessionId
-        })
-        out.push(result({ subtype: 'success', is_error: true, result: message }, turns, usage))
-        return
+        if (interrupted) return interruptedEnd()
+        return failedCall((e as Error)?.message ?? String(e), e instanceof ApiError ? e.kind : 'unknown')
       }
       addUsage(usage, call.usage)
       const content: Array<{ type: 'text'; text: string } | ToolUseBlock> = []
@@ -823,27 +813,10 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
       const a = record('assistant', call.items)
       out.push({ type: 'assistant', message: { id: call.id, role: 'assistant', model, content, usage: call.usage }, parent_tool_use_id: null, uuid: a.uuid, session_id: sessionId })
       if (call.text) lastText = call.text
-      if (call.incomplete) {
-        const message = call.incomplete === 'max_output_tokens' ? "The reply hit the model's output limit." : `The model stopped early (${call.incomplete}).`
-        out.push({
-          type: 'assistant',
-          message: { id: randomUUID(), role: 'assistant', model, content: [{ type: 'text', text: message }] },
-          error: call.incomplete === 'max_output_tokens' ? 'max_output_tokens' : 'unknown',
-          parent_tool_use_id: null,
-          uuid: record('assistant', [], undefined, { error: message }).uuid,
-          session_id: sessionId
-        })
-        out.push(result({ subtype: 'success', is_error: true, result: message }, turns, usage))
-        return
-      }
-      if (call.calls.length === 0) {
-        out.push(result({ subtype: 'success', is_error: false, result: lastText }, turns, usage))
-        return
-      }
-      if (interrupted) {
-        out.push(result({ subtype: 'error_during_execution', is_error: true, result: '', errors: ['The reply was interrupted.'] }, turns, usage))
-        return
-      }
+      if (call.incomplete === 'max_output_tokens') return failedCall("The reply hit the model's output limit.", 'max_output_tokens')
+      if (call.incomplete) return failedCall(`The model stopped early (${call.incomplete}).`, 'unknown')
+      if (call.calls.length === 0) return finish({ subtype: 'success', is_error: false, result: lastText })
+      if (interrupted) return interruptedEnd()
       // Calls that only read run side by side; any other call runs alone, in order. Each result is
       // saved as it comes, and a call that can change things is noted on disk before it starts, so
       // after a crash the model hears which actions finished and which may have (sessions.ts inputOf).
@@ -866,15 +839,9 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
       if (userAbort.signal.aborted) throw abortError()
       const u = last ?? record('tools', [])
       out.push({ type: 'user', message: { role: 'user', content: outcomes.map((r) => r.block) }, parent_tool_use_id: null, uuid: u.uuid, session_id: sessionId })
-      if (interrupted) {
-        out.push(result({ subtype: 'error_during_execution', is_error: true, result: '', errors: ['The reply was interrupted.'] }, turns, usage))
-        return
-      }
+      if (interrupted) return interruptedEnd()
       const stop = outcomes.find((r) => r.stop)
-      if (stop) {
-        out.push(result({ subtype: 'success', is_error: false, result: stop.stopReason ?? lastText }, turns, usage))
-        return
-      }
+      if (stop) return finish({ subtype: 'success', is_error: false, result: stop.stopReason ?? lastText })
     }
   }
 
@@ -962,6 +929,3 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
     close
   }) as Query
 }
-
-/** For tests. */
-export const __internal = { userParts, outputOf, usageOf, blocksOfMcp }

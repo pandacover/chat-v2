@@ -10,18 +10,19 @@
 import { orAfter } from '../bounded'
 import { existsSync, readdirSync, rmSync } from 'node:fs'
 import { join, relative } from 'node:path'
-import type { CanUseTool, FetchFn, HookCallback, HookJSONOutput, McpServerConfig, McpServerStatus, Options, SDKAssistantMessageError, SDKMessage, SDKResultMessage, SDKUserMessage } from './runtime'
+import type { CanUseTool, FetchFn, HookCallback, HookJSONOutput, McpServerConfig, McpServerStatus, Options, QueryFn, SDKAssistantMessageError, SDKMessage, SDKResultMessage, SDKUserMessage } from './runtime'
+import { abortError } from './runtime/client'
+import { sessionFile } from './runtime/sessions'
 import { Context, Layer } from 'effect'
-import type { Step } from '@shared/steps'
+import { ellipsize, type Step } from '@shared/steps'
 import type { Effort, NewAttachmentInput, Usage } from '@shared/types'
 import { errorMessage } from '../errors'
 import type { RunContext, ToolModule, ToolModuleFactory } from './module'
 import type { HookAnswer, Pause, Watch, WatchControl } from './watch'
 import { type AccountReading, REJECTED, probeAccount, rateLimitOf } from '../usage/sdk'
-import { sessionFile } from './runtime/sessions'
 
 /** `query` from the runtime, or a stand-in in tests. */
-export type QueryFn = (params: { prompt: AsyncIterable<SDKUserMessage>; options: Options }) => AsyncIterable<SDKMessage>
+export type { QueryFn }
 
 /** A content block of a user message, as the Messages API takes it. */
 export type PromptBlock =
@@ -254,7 +255,7 @@ export const failureLine = (content: unknown): string | null => {
     .replace(/<\/?tool_use_error>/g, '')
     .replace(/\s+/g, ' ')
     .trim()
-  return line ? (line.length > 160 ? `${line.slice(0, 159).trimEnd()}…` : line) : null
+  return line ? ellipsize(line, 160) : null
 }
 
 /**
@@ -295,8 +296,6 @@ const permit =
     }
     return { behavior: 'deny', message: `${name} isn't available in this chat.` }
   }
-
-const abortError = () => Object.assign(new Error('The reply was stopped'), { name: 'AbortError' })
 
 /** A query's MCP status request (Query.mcpServerStatus), where the stream has one. */
 type StatusQuery = { mcpServerStatus?: () => Promise<McpServerStatus[]> }

@@ -27,11 +27,11 @@ export const parseStep = (line: string): Step | null => {
   }
 }
 
+/** `s` cut to `max` characters, ending in "…" when it was cut. */
+export const ellipsize = (s: string, max: number) => (s.length > max ? `${s.slice(0, max - 1).trimEnd()}…` : s)
+
 /** One line for a step: what it did and to what ("Click · “Save”"), cut to `max` characters. */
-export const stepText = (s: { label: string; detail?: string | undefined }, max = 80): string => {
-  const full = s.detail ? `${s.label} · ${s.detail}` : s.label
-  return full.length > max ? `${full.slice(0, max - 1).trimEnd()}…` : full
-}
+export const stepText = (s: { label: string; detail?: string | undefined }, max = 80): string => ellipsize(s.detail ? `${s.label} · ${s.detail}` : s.label, max)
 
 export type Segment = { type: 'text'; content: string } | { type: 'steps'; steps: Step[] }
 

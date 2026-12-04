@@ -1,13 +1,13 @@
 // Checkpoint judges, behind watch.ts's ProgressJudge: one short call, hidden from the chat (as
 // titles and memory reads are), that writes the progress note and says whether the reply is
-// getting anywhere. The judge is the primary bot (primaryJudge): its instructions, its model (Sonnet
+// getting anywhere. The judge is the primary bot (primaryJudge): its instructions, its model (Sol
 // in place of a larger one), and the job's title, summary and notes. A small model (smallModelJudge)
 // is the fallback, when the primary has no OpenAI model or its call fails.
 import { isOpenAIModel } from '@shared/models'
 import type { MemoryRecord } from '@shared/types'
 import { jobNotesBlock } from './notes'
 import type { Closer, JudgeInput, JudgeReply, ProgressJudge } from './watch'
-import type { Verdict } from './stuck'
+import { jsonObjectIn, type Verdict } from './stuck'
 
 const VERDICT_RULES = `- progressing: the recent steps get new results and move the task forward.
 - unclear: you can't tell, or it is going round in circles but may still break out.
@@ -37,15 +37,8 @@ const str = (v: unknown, n = 400) => (typeof v === 'string' ? v.replace(/\s+/g, 
 
 /** The judge's reply, or null when it isn't the JSON asked for. */
 export const parseJudgement = (reply: string): JudgeReply | null => {
-  const start = reply.indexOf('{')
-  const end = reply.lastIndexOf('}')
-  if (start === -1 || end <= start) return null
-  let raw: Record<string, unknown>
-  try {
-    raw = JSON.parse(reply.slice(start, end + 1)) as Record<string, unknown>
-  } catch {
-    return null
-  }
+  const raw = jsonObjectIn(reply)
+  if (!raw) return null
   const verdict = VERDICTS.find((v) => v === raw.verdict)
   if (!verdict) return null
   const confidence = typeof raw.confidence === 'number' && Number.isFinite(raw.confidence) ? Math.min(1, Math.max(0, raw.confidence)) : 0
