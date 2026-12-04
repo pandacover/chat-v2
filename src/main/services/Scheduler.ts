@@ -110,7 +110,9 @@ export class Scheduler extends Context.Service<
           firing = true
           let ran = 0
           let touched = false
-          try {
+          // Not a JS try/finally: Effect.gen never runs one when a yielded effect fails, so a failed
+          // read of due schedules would leave `firing` set and stop every later tick for good.
+          yield* Effect.gen(function* () {
             for (const s of yield* db.use((d) => d.dueSchedules(now()))) {
               if (closed) break
               const done = yield* fire(s).pipe(
@@ -121,9 +123,7 @@ export class Scheduler extends Context.Service<
               touched = true
               if (done) ran++
             }
-          } finally {
-            firing = false
-          }
+          }).pipe(Effect.ensuring(Effect.sync(() => void (firing = false))))
           if (touched) changed()
           return ran
         }).pipe(

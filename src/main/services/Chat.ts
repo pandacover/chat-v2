@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { Cause, Context, Effect, Exit, FiberMap, Layer, Option, Semaphore } from 'effect'
+import { Cause, Context, Effect, Exit, Fiber, FiberMap, Layer, Option, Semaphore } from 'effect'
 import { ARTIFACT_INSTRUCTIONS } from '@shared/artifacts'
 import { makeLineBuffer } from '@shared/lines'
 import { isOpenAIModel } from '@shared/models'
@@ -23,6 +23,7 @@ import { HISTORY_NOTE, STEER_NOTE, type NameOf, type TurnPlan, continueNote, fro
 import { makeRollover } from './chatRollover'
 import type { ToolModuleFactory } from '../agent/module'
 import { type Gate, decide as decideAccess, ruled } from '../agent/rules'
+import { notifyAll } from '../bounded'
 import { ComputerUse, type Mode, decideMode, effortFor, handsOver, modeTag, teachAnswer } from '../computer'
 import { Attachments } from './Attachments'
 import { Browser } from './Browser'
@@ -183,6 +184,12 @@ export class Chat extends Context.Service<
     readonly onReplyEnd: (listener: (end: { messageId: string; status: MessageStatus; limited?: boolean }) => void) => () => void
     /** A New topic divider was made in Tomo's chat: the stretch it ends is filed in memory (chatRollover.ts). */
     readonly topicMade: (markId: string) => Effect.Effect<void>
+    /**
+     * The user cancelled a usage-limit pause: the reply won't go on by itself, so it has ended as a
+     * stop. Whoever waits on it hears so (a bot that asked gets its report), and turns held behind
+     * it are answered. Without this they waited for good.
+     */
+    readonly pauseCancelled: (messageId: string) => Effect.Effect<void>
   }
 >()('chat-v2/Chat') {
   static readonly layer = Layer.effect(
@@ -359,15 +366,28 @@ export class Chat extends Context.Service<
       ) =>
         db
           .use((d) => {
+            // The status first, on its own: if the rest fails, the row still isn't left streaming
+            // with no fiber behind it (which would hold every later message in the thread).
             d.setStatus(messageId, status, error, tailPartial)
-            // When it ended, too: how long the prompt cache has been cold decides a rollover (rollover.ts).
-            if (usage) d.setUsage(messageId, { ...usage, endedAt: Date.now() })
-            if (model) d.setModel(messageId, model)
           })
           .pipe(
-            Effect.andThen(Effect.sync(() => broadcaster.send({ type: 'done', messageId, status, error, usage, model }))),
-            Effect.andThen(Effect.sync(() => replyEnds.forEach((l) => l({ messageId, status, ...(limited ? { limited } : {}) })))),
-            Effect.ignore
+            Effect.andThen(
+              db.use((d) => {
+                // When it ended, too: how long the prompt cache has been cold decides a rollover (rollover.ts).
+                if (usage) d.setUsage(messageId, { ...usage, endedAt: Date.now() })
+                if (model) d.setModel(messageId, model)
+              })
+            ),
+            Effect.tapCause((cause) => Effect.logWarning(`Saving how a reply ended failed: ${errorMessage(Cause.squash(cause))}`)),
+            Effect.ignore,
+            // Whatever the database did, windows and listeners (team reports, jobs) hear that it ended:
+            // without this a failed write left whoever waits on the reply waiting for good.
+            Effect.andThen(
+              Effect.sync(() => {
+                notifyAll([() => broadcaster.send({ type: 'done', messageId, status, error, usage, model })])
+                notifyAll(replyEnds, { messageId, status, ...(limited ? { limited } : {}) })
+              })
+            )
           )
 
       /** Saves a file a tool made for the user (a screenshot) on the reply, and shows it in open windows. */
@@ -631,10 +651,19 @@ export class Chat extends Context.Service<
         )
       }
 
+      /**
+       * Runs a reply's generation. A generation of the same message may still be finishing (its
+       * status is saved and `done` sent before its fiber leaves the map, and its onExit then answers
+       * held turns): Continue in that gap used to be skipped by `onlyIfMissing`, leaving the row
+       * streaming with no fiber, so the thread held every later message until restart. It waits that
+       * fiber out first. A generation never starts its own message, so this can't wait on itself.
+       */
       const start = (assistant: Message, partial: string | null = null, carry: string | null = null, pausedFor: string | null = null, opening = false) =>
-        FiberMap.run(generations, assistant.id, generate(assistant, partial, carry, pausedFor, opening), { onlyIfMissing: true }).pipe(
-          Effect.asVoid
-        )
+        Effect.gen(function* () {
+          const finishing = yield* FiberMap.get(generations, assistant.id)
+          if (Option.isSome(finishing)) yield* Fiber.await(finishing.value)
+          yield* FiberMap.run(generations, assistant.id, generate(assistant, partial, carry, pausedFor, opening), { onlyIfMissing: true })
+        })
 
       /** A one-off question to a small model (a title, a memory read), with the chat's sign-in. */
       const ask = (model: string, system: string, prompt: string, timeout: `${number} seconds`) =>
@@ -789,7 +818,14 @@ export class Chat extends Context.Service<
           const session = d.getSession(input.sessionId)
           return session && d.streamingIds(session.id).length > 0 ? (d.activePath(session).at(-1)?.message.id ?? session.rootId) : null
         })
-        if (leaf) return (yield* insertUserTurn({ ...input, parentId: leaf, hold: true })).view
+        if (leaf) {
+          const held = yield* insertUserTurn({ ...input, parentId: leaf, hold: true })
+          // The reply may have ended between the check and the insert: its drain then saw nothing to
+          // answer, and the held message would wait until the next one. Drain does nothing while a
+          // reply still runs.
+          if (yield* drain(input.sessionId).pipe(Effect.orElseSucceed(() => false))) return yield* view(input.sessionId)
+          return held.view
+        }
         return (yield* insertUserTurn(input)).view
       })
 
@@ -813,6 +849,8 @@ export class Chat extends Context.Service<
         // A bot's own thread, mid-reply: the running reply takes the message in at its next tool call.
         const steering = busy && session.kind === 'worker'
         if (steering) inbox.set(session.id, [...(inbox.get(session.id) ?? []), turn.userId])
+        // Held, but the reply may have ended since `busy` was read (its drain saw nothing then): answer it now.
+        if (busy && (yield* drain(session.id).pipe(Effect.orElseSucceed(() => false)))) return { messageId: turn.userId, started: true, steering: false }
         return { messageId: turn.userId, started: turn.started, steering }
       })
 
@@ -912,17 +950,22 @@ export class Chat extends Context.Service<
       })
 
       const continueReply = Effect.fn('Chat.continue')(function* (input: { sessionId: string; assistantId: string }) {
-        const message = yield* messageIn(input.sessionId, input.assistantId)
-        if (message.role !== 'assistant') return yield* new InvalidInput({ message: 'Not an assistant reply' })
-        if (message.status === 'streaming') return yield* view(input.sessionId)
-        // A paused reply keeps why it was paused for the continuation, and the pause is marked resumed.
-        const pausedFor = message.status === 'paused' ? (message.error ?? '') || null : null
-        const carry = yield* db.use((d) => {
+        const read = yield* messageIn(input.sessionId, input.assistantId)
+        if (read.role !== 'assistant') return yield* new InvalidInput({ message: 'Not an assistant reply' })
+        // Read and claimed in one step, so two Continues at once (a double click, the usage timer and
+        // the user) start it once.
+        const claimed = yield* db.use((d) => {
+          const message = d.getMessage(read.id)
+          if (!message || message.status === 'streaming') return null
           const tail = d.reopenTail(message.id)
           if (message.status === 'paused') d.resumePause(message.id, Date.now())
           d.setStatus(message.id, 'streaming', null)
-          return tail
+          return { message, carry: tail }
         })
+        if (!claimed) return yield* view(input.sessionId)
+        const { message, carry } = claimed
+        // A paused reply keeps why it was paused for the continuation, and the pause is marked resumed.
+        const pausedFor = message.status === 'paused' ? (message.error ?? '') || null : null
         yield* start(message, message.content.trim() ? message.content : null, carry, pausedFor)
         return yield* view(input.sessionId)
       })
@@ -1023,7 +1066,14 @@ export class Chat extends Context.Service<
           replyEnds.add(listener)
           return () => void replyEnds.delete(listener)
         },
-        topicMade: (markId) => rollover.file(markId)
+        topicMade: (markId) => rollover.file(markId),
+        pauseCancelled: (messageId) =>
+          Effect.gen(function* () {
+            const message = yield* db.use((d) => d.getMessage(messageId) ?? null).pipe(Effect.orElseSucceed(() => null))
+            if (!message || message.role !== 'assistant' || message.status === 'streaming' || (yield* FiberMap.has(generations, messageId))) return
+            notifyAll(replyEnds, { messageId, status: message.status })
+            yield* drain(message.sessionId).pipe(Effect.ignore)
+          })
       })
     })
   )

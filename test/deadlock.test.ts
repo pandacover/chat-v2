@@ -1,0 +1,251 @@
+// Waits that could never end (docs/concurrency.md): each test here hung or wedged a thread before
+// its fix. A thread is wedged when a row says `streaming` with no generation behind it (every later
+// message is held behind it until a restart), or when a turn is held with nothing left to answer it.
+import { afterEach, describe, expect, setDefaultTimeout, test } from 'bun:test'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { Effect, Layer, ManagedRuntime } from 'effect'
+import type { StreamEvent } from '../src/shared/types'
+import { AppPaths } from '../src/main/services/AppPaths'
+import { Attachments } from '../src/main/services/Attachments'
+import { Broadcaster, Chat } from '../src/main/services/Chat'
+import { Db, type DbApi } from '../src/main/services/Db'
+import { Browser } from '../src/main/services/Browser'
+import { SettingsStore } from '../src/main/services/SettingsStore'
+import { Agent } from '../src/main/agent/driver'
+import { ComputerUse, noOverlay } from '../src/main/computer'
+import { type Script, fakeQuery } from './fakeQuery'
+
+setDefaultTimeout(20_000)
+
+const dirs: string[] = []
+const runtimes: Array<{ dispose: () => Promise<void> }> = []
+afterEach(async () => {
+  for (const r of runtimes.splice(0)) await r.dispose().catch(() => {})
+  for (const d of dirs.splice(0)) {
+    try {
+      rmSync(d, { recursive: true, force: true })
+    } catch {}
+  }
+})
+
+type Run = <A, E>(eff: Effect.Effect<A, E, Chat | Db>) => Promise<A>
+
+export const chatSetup = (
+  script: Script,
+  opts: {
+    /** Called for every event windows get, with a way to run effects (inside the `done` of a reply, say). */
+    onEvent?: (e: StreamEvent, run: Run, fork: (eff: Effect.Effect<unknown, unknown, Chat | Db>) => void) => void
+    /** Changes the database every service sees (to make a write fail). */
+    wrapDb?: (api: DbApi) => DbApi
+  } = {}
+) => {
+  const dir = mkdtempSync(join(tmpdir(), 'tomo-deadlock-'))
+  dirs.push(dir)
+  writeFileSync(join(dir, 'config.json'), JSON.stringify({ titleModel: '', memoryModel: '' }))
+  const events: StreamEvent[] = []
+  const fake = fakeQuery(script)
+  const paths = AppPaths.layer(dir)
+  const rawDb = Db.layer(join(dir, 'chat.db'))
+  const db = opts.wrapDb
+    ? Layer.effect(
+        Db,
+        Effect.gen(function* () {
+          const inner = yield* Db
+          return Db.of({
+            use: (f) => inner.use((api) => f(opts.wrapDb!(api))),
+            require: (what, f) => inner.require(what, (api) => f(opts.wrapDb!(api)))
+          })
+        })
+      ).pipe(Layer.provide(rawDb))
+    : rawDb
+  const base = Layer.mergeAll(db, SettingsStore.layer({ encrypt: (s) => s, decrypt: (s) => s }).pipe(Layer.provide(paths)), paths)
+  const agent = Agent.layer({ query: fake.query, sessionsDir: join(dir, 'sessions'), chatgptToken: async () => 'chatgpt-token', cwd: dir, clientApp: 'tomo/test' })
+  const computer = ComputerUse.layer({ platform: null, overlay: noOverlay, remember: async () => {} })
+  const providers = Layer.mergeAll(agent, Attachments.layer, computer).pipe(Layer.provideMerge(base))
+  let runtime: ManagedRuntime.ManagedRuntime<Chat | Db, unknown>
+  const run: Run = (eff) => runtime.runPromise(eff)
+  const fork = (eff: Effect.Effect<unknown, unknown, Chat | Db>) => void runtime.runFork(eff)
+  const broadcaster = Broadcaster.of({
+    send: (e) => {
+      events.push(e)
+      opts.onEvent?.(e, run, fork)
+    }
+  })
+  runtime = ManagedRuntime.make(
+    Layer.mergeAll(Chat.layer.pipe(Layer.provide(providers), Layer.provide(Layer.succeed(Broadcaster, broadcaster)), Layer.provide(Layer.succeed(Browser, {} as never))), providers)
+  ) as never
+  runtimes.push(runtime)
+  const d = <A>(f: (d: DbApi) => A) => run(Db.use((x) => x.use(f)))
+  const until = async (ok: () => boolean | Promise<boolean>, what: string, ms = 5000) => {
+    const t0 = Date.now()
+    while (!(await ok())) {
+      if (Date.now() - t0 > ms) throw new Error(`timed out: ${what}`)
+      await new Promise((r) => setTimeout(r, 5))
+    }
+  }
+  const newSession = () => d((x) => x.createSession({ title: 'New chat', model: null, systemPrompt: null, forkedFromSessionId: null }))
+  const replies = () => fake.calls.filter((c) => c.options.persistSession !== false)
+  return { dir, run, fork, d, until, events, newSession, replies, calls: fake.calls, runtime: () => runtime }
+}
+
+/** The thread has no reply running and every turn in it is answered: nothing is wedged. */
+const settled = (t: ReturnType<typeof chatSetup>, sessionId: string) =>
+  t.d((x) => {
+    const s = x.getSession(sessionId)!
+    const path = x.activePath(s)
+    return x.streamingIds(sessionId).length === 0 && path.at(-1)?.message.role === 'assistant'
+  })
+
+describe('a reply that ends', () => {
+  test('Continue pressed the moment a reply ends still runs (no streaming row left with no fiber)', async () => {
+    const gate = Promise.withResolvers<void>()
+    let first = ''
+    const t = chatSetup(
+      async function* (turn) {
+        if (turn.call.prompt.some((b) => b.text?.includes('Continue'))) {
+          yield* turn.text('the rest')
+          yield turn.result()
+          return
+        }
+        yield* turn.text('part one\n')
+        await turn.wait(gate.promise)
+        yield turn.result()
+      },
+      {
+        // The window's `done` arrives while the old generation is still finishing: Continue right then.
+        onEvent: (e, _run, fork) => {
+          if (e.type === 'done' && e.messageId === first && e.status === 'stopped') {
+            const sessionId = e.messageId
+            fork(
+              Effect.gen(function* () {
+                const sid = yield* (yield* Db).use((x) => x.getMessage(sessionId)!.sessionId)
+                yield* Chat.use((c) => c.continue({ sessionId: sid, assistantId: first }))
+              }).pipe(Effect.tapCause((c) => Effect.sync(() => console.log('continue failed', c))))
+            )
+          }
+        }
+      }
+    )
+    const session = await t.newSession()
+    const view = await t.run(Chat.use((c) => c.send({ sessionId: session.id, parentId: session.rootId, text: 'Write a lot', attachmentIds: [] })))
+    first = view.path.at(-1)!.message.id
+    await t.until(() => t.replies().length === 1, 'the first reply')
+    await t.until(async () => (await t.d((x) => x.getMessage(first)!.content)).includes('part one'), 'the first line')
+    await t.run(Chat.use((c) => c.stop(first)))
+    // The continuation ran and ended: before the fix the row stayed `streaming` with nothing behind it.
+    await t.until(async () => (await t.d((x) => x.getMessage(first)!.status)) === 'complete', 'the continuation to finish').catch(async (e) => {
+      console.log('status', await t.d((x) => x.getMessage(first)!.status), 'replies', t.replies().length, t.events.filter((x) => x.type === 'done'))
+      throw e
+    })
+    expect(t.replies().length).toBe(2)
+    expect(await settled(t, session.id)).toBe(true)
+  })
+
+  test('two Continues at once start the reply once', async () => {
+    const gate = Promise.withResolvers<void>()
+    const t = chatSetup(async function* (turn) {
+      if (turn.call.prompt.some((b) => b.text?.includes('Continue'))) {
+        await turn.wait(gate.promise)
+        yield* turn.text('the rest')
+        yield turn.result()
+        return
+      }
+      yield* turn.text('part one\n')
+      yield* turn.apiError('overloaded_error', 'Overloaded')
+    })
+    const session = await t.newSession()
+    const view = await t.run(Chat.use((c) => c.send({ sessionId: session.id, parentId: session.rootId, text: 'Go', attachmentIds: [] })))
+    const id = view.path.at(-1)!.message.id
+    await t.until(async () => (await t.d((x) => x.getMessage(id)!.status)) === 'error', 'the error')
+    const go = () => t.run(Chat.use((c) => c.continue({ sessionId: session.id, assistantId: id })))
+    await Promise.all([go(), go(), go()])
+    await t.until(() => t.replies().length >= 2, 'the continuation')
+    gate.resolve()
+    await t.until(async () => (await t.d((x) => x.getMessage(id)!.status)) === 'complete', 'the continuation to finish')
+    expect(t.replies().length).toBe(2)
+  })
+
+  test('a reply whose end could not be saved in full still tells windows and listeners it ended', async () => {
+    let failUsage = false
+    const t = chatSetup(
+      async function* (turn) {
+        yield* turn.text('done')
+        yield turn.result({ cost: 0.01 })
+      },
+      {
+        wrapDb: (api) =>
+          new Proxy(api, {
+            get: (target, key) => {
+              if (key === 'setUsage' && failUsage) return () => { throw new Error('disk I/O error') }
+              return (target as unknown as Record<string | symbol, unknown>)[key]
+            }
+          })
+      }
+    )
+    const ended: string[] = []
+    await t.run(Chat.use((c) => Effect.sync(() => c.onReplyEnd((e) => void ended.push(e.status)))))
+    failUsage = true
+    const session = await t.newSession()
+    const view = await t.run(Chat.use((c) => c.send({ sessionId: session.id, parentId: session.rootId, text: 'Hi', attachmentIds: [] })))
+    const id = view.path.at(-1)!.message.id
+    await t.until(() => ended.length === 1, 'the reply-end listeners')
+    expect(t.events.some((e) => e.type === 'done' && e.messageId === id)).toBe(true)
+    expect(await t.d((x) => x.getMessage(id)!.status)).toBe('complete')
+  })
+
+  test('a reply-end listener that throws does not keep the others from hearing', async () => {
+    const t = chatSetup(async function* (turn) {
+      yield* turn.text('ok')
+      yield turn.result()
+    })
+    const heard: string[] = []
+    await t.run(
+      Chat.use((c) =>
+        Effect.sync(() => {
+          c.onReplyEnd(() => {
+            throw new Error('a broken listener')
+          })
+          c.onReplyEnd((e) => void heard.push(e.status))
+        })
+      )
+    )
+    const session = await t.newSession()
+    await t.run(Chat.use((c) => c.send({ sessionId: session.id, parentId: session.rootId, text: 'Hi', attachmentIds: [] })))
+    await t.until(() => heard.length === 1, 'the second listener')
+    expect(heard).toEqual(['complete'])
+  })
+})
+
+describe('held turns', () => {
+  test('cancelling a usage pause answers what was held behind it and tells whoever waits', async () => {
+    const gate = Promise.withResolvers<void>()
+    const t = chatSetup(async function* (turn) {
+      if (turn.call.prompt.some((b) => b.text?.includes('Second'))) {
+        yield* turn.text('answered')
+        yield turn.result()
+        return
+      }
+      yield* turn.text('working\n')
+      await turn.wait(gate.promise)
+      yield turn.result()
+    })
+    const ended: string[] = []
+    await t.run(Chat.use((c) => Effect.sync(() => c.onReplyEnd((e) => void ended.push(e.status)))))
+    const session = await t.newSession()
+    const view = await t.run(Chat.use((c) => c.send({ sessionId: session.id, parentId: session.rootId, text: 'First', attachmentIds: [] })))
+    const id = view.path.at(-1)!.message.id
+    await t.until(() => t.replies().length === 1, 'the first reply')
+    // Held while the first reply runs.
+    await t.run(Chat.use((c) => c.send({ sessionId: session.id, parentId: id, text: 'Second', attachmentIds: [] })))
+    // The reply stops as a usage pause leaves it: stopped, with nothing drained after it.
+    await t.run(Chat.use((c) => c.stop(id)))
+    await t.until(() => ended.length === 1, 'the stop')
+    expect(await settled(t, session.id)).toBe(false)
+    await t.run(Chat.use((c) => c.pauseCancelled(id)))
+    expect(ended).toEqual(['stopped', 'stopped'])
+    await t.until(() => settled(t, session.id), 'the held turn answered')
+    expect(t.replies().length).toBe(2)
+  })
+})
