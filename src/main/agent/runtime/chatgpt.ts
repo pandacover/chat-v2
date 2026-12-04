@@ -677,16 +677,17 @@ export class ChatGptSession {
   replace(c: ChatGptCredentials): void {
     this.creds = c
     this.lastClientId = c.clientId
-    this.dead = null
-    this.lastError = null
-    this.retryAt = 0
-    this.backoffMs = 0
+    this.clearErrors()
     this.store.save(c)
   }
 
   /** After a confirmed disconnection: drops the tokens (keeps clientId for the next sign-in via store). */
   invalidate(): void {
     this.dropTokens()
+    this.clearErrors()
+  }
+
+  private clearErrors() {
     this.dead = null
     this.lastError = null
     this.retryAt = 0

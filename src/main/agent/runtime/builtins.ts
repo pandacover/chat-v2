@@ -201,33 +201,7 @@ const PDF_MAX_BYTES = 32 * 1024 * 1024
 
 const IMAGE_TYPES: Record<string, string> = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp' }
 /** Extensions that are binary however they start. */
-const BINARY_EXTS = new Set([
-  '.zip',
-  '.gz',
-  '.tgz',
-  '.7z',
-  '.rar',
-  '.exe',
-  '.dll',
-  '.so',
-  '.dylib',
-  '.bin',
-  '.class',
-  '.jar',
-  '.mp3',
-  '.mp4',
-  '.mov',
-  '.wav',
-  '.woff',
-  '.woff2',
-  '.ttf',
-  '.otf',
-  '.ico',
-  '.bmp',
-  '.tiff',
-  '.sqlite',
-  '.db'
-])
+const BINARY_EXTS = new Set('.zip .gz .tgz .7z .rar .exe .dll .so .dylib .bin .class .jar .mp3 .mp4 .mov .wav .woff .woff2 .ttf .otf .ico .bmp .tiff .sqlite .db'.split(' '))
 
 const mb = (n: number) => `${(n / 1024 / 1024).toFixed(1)} MB`
 
