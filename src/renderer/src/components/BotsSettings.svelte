@@ -331,7 +331,7 @@
           aria-label={s.name}
           class="switch"
           disabled={!s.enabled}
-          onclick={() => app.changeMcp(() => window.api.mcp.setBot(s.id, selectedId, !on))}
+          onclick={() => app.changeMcp(() => window.api.mcp.setBot(s.id, selectedId, !on), app.mcpWithBot(s.id, selectedId, !on))}
         ></button>
       </div>
     {/each}
