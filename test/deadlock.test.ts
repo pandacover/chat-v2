@@ -375,3 +375,73 @@ describe('computer use waits', () => {
     expect(await second).toBe(false)
   })
 })
+
+describe('the Windows control host', () => {
+  test('a host that never says it is ready fails its calls and is restarted, instead of holding them for good', async () => {
+    const { makeHostChannel, HostTimeout } = await import('../src/main/computer/platform/windows')
+    const restarted: string[] = []
+    const ch = makeHostChannel(() => {}, { readyTimeoutMs: 50, onTimeout: (m) => void restarted.push(m) })
+    const result = await Promise.race([
+      ch.call('click', { x: 1, y: 1 }).then(
+        () => 'answered',
+        (e: unknown) => e
+      ),
+      new Promise((r) => setTimeout(() => r('hung'), 1000))
+    ])
+    expect(result).toBeInstanceOf(HostTimeout)
+    expect(restarted).toEqual(['start'])
+  })
+})
+
+describe('desktop tools that ignore their timeout', () => {
+  // A tool that ignores SIGTERM and leaves a child holding its output pipe. Before the fix, Linux
+  // only sent SIGTERM and both platforms settled only on 'close', so the call held the reply.
+  const stubborn = (dir: string, name: string) => {
+    const f = join(dir, name)
+    writeFileSync(f, "#!/bin/sh\nsleep 3 &\ntrap '' TERM\nsleep 3\n", { mode: 0o755 })
+    return f
+  }
+
+  test('Linux: a stuck tool is killed and the call ends', async () => {
+    if (process.platform === 'win32') return
+    const { makeLinuxPlatform } = await import('../src/main/computer/platform/linux')
+    const dir = mkdtempSync(join(tmpdir(), 'tomo-xdotool-'))
+    dirs.push(dir)
+    stubborn(dir, 'xdotool')
+    const before = process.env.PATH
+    process.env.PATH = `${dir}:${before}`
+    try {
+      const linux = makeLinuxPlatform({ ownerPid: process.pid, timeoutMs: 100, killGraceMs: 100 })
+      const t0 = Date.now()
+      const result = await Promise.race([
+        linux.cursor().then(
+          () => 'answered',
+          (e: unknown) => (e as Error).message
+        ),
+        new Promise((r) => setTimeout(() => r('hung'), 2000))
+      ])
+      expect(result).toBe('xdotool timed out')
+      expect(Date.now() - t0).toBeLessThan(1500)
+    } finally {
+      process.env.PATH = before
+    }
+  })
+
+  test('macOS: a killed tool whose child holds the pipe still ends the call', async () => {
+    if (process.platform === 'win32') return
+    const { runMacTool } = await import('../src/main/computer/platform/macos')
+    const dir = mkdtempSync(join(tmpdir(), 'tomo-osascript-'))
+    dirs.push(dir)
+    const tool = stubborn(dir, 'osascript')
+    const t0 = Date.now()
+    const result = await Promise.race([
+      runMacTool(tool, [], undefined, 100).then(
+        () => 'answered',
+        (e: unknown) => (e as Error).message
+      ),
+      new Promise((r) => setTimeout(() => r('hung'), 2800))
+    ])
+    expect(String(result)).toContain("didn't finish within")
+    expect(Date.now() - t0).toBeLessThan(2600)
+  })
+})

@@ -13,6 +13,8 @@ let track: (p: ChildProcess) => void = () => {}
 
 /** A command that runs longer than this is killed and fails (an Accessibility call can hang on a busy app). */
 export const MAC_TIMEOUT_MS = 20_000
+/** After a timeout's SIGKILL, how long before the call stops waiting for the pipes to close. */
+const MAC_KILL_GRACE_MS = 2_000
 
 const run = (cmd: string, args: string[], input?: string, timeoutMs = MAC_TIMEOUT_MS): Promise<string> =>
   new Promise((resolve, reject) => {
@@ -21,22 +23,39 @@ const run = (cmd: string, args: string[], input?: string, timeoutMs = MAC_TIMEOU
     let out = ''
     let err = ''
     let timedOut = false
+    let settled = false
+    let hard: ReturnType<typeof setTimeout> | undefined
+    // SIGKILL ends the tool, but 'close' also waits for anything it started that still holds the
+    // pipes (an app osascript launched), so the call ends on its own a little later.
     const timer = setTimeout(() => {
       timedOut = true
       p.kill('SIGKILL')
+      hard = setTimeout(() => {
+        p.stdout?.destroy()
+        p.stderr?.destroy()
+        end(null)
+      }, MAC_KILL_GRACE_MS)
     }, timeoutMs)
     p.stdout!.setEncoding('utf8').on('data', (d: string) => (out += d))
     p.stderr!.setEncoding('utf8').on('data', (d: string) => (err += d))
+    p.stdin?.on('error', () => undefined)
     p.on('error', (e) => {
+      if (settled) return
+      settled = true
       clearTimeout(timer)
+      clearTimeout(hard)
       reject(e)
     })
-    p.on('close', (code) => {
+    p.on('close', (code) => end(code))
+    function end(code: number | null) {
+      if (settled) return
+      settled = true
       clearTimeout(timer)
+      clearTimeout(hard)
       if (timedOut)
         return reject(new Error(`${cmd} didn't finish within ${Math.round(timeoutMs / 1000)} s (the app may be showing a dialog or not responding), so it was stopped. Look at the screen before going on.`))
       code === 0 ? resolve(out.trim()) : reject(new Error(err.trim() || `${cmd} failed`))
-    })
+    }
     if (input) p.stdin!.end(input)
   })
 
@@ -392,3 +411,6 @@ export const makeMacPlatform = (opts: { ownerPid: number; track?: (p: ChildProce
     dispose: () => {}
   }
 }
+
+/** For tests: the tool runner, with its timeout. */
+export { run as runMacTool }

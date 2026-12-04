@@ -32,6 +32,8 @@ const NO_CONTROLS =
 const TYPE_CHUNK = 24
 /** Any tool call that runs longer than this is stopped and fails (searches have their own limits). */
 const DEFAULT_TIMEOUT_MS = 15_000
+/** After a timeout: SIGTERM, then SIGKILL this much later, then give up on the pipes this much after that. */
+const KILL_GRACE_MS = 2_000
 
 const cancelledError = () => Object.assign(new Error('Cancelled'), { name: 'Cancelled' })
 /** Errors that must surface instead of reading as "nothing found": a missing tool, or Stop. */
@@ -433,8 +435,17 @@ interface RunOpts {
 }
 
 /** `ownerPid` is Tomo's main process: its windows are never targets. */
-export const makeLinuxPlatform = (opts: { ownerPid: number; track?: (p: ChildProcess) => void }): Platform => {
+export const makeLinuxPlatform = (opts: {
+  ownerPid: number
+  track?: (p: ChildProcess) => void
+  /** How long a tool may run when the call sets no time of its own (tests shorten it). */
+  timeoutMs?: number
+  /** After a timeout's SIGTERM, how long before SIGKILL, and again before the call gives up on the pipes. */
+  killGraceMs?: number
+}): Platform => {
   const track = opts.track ?? (() => {})
+  const defaultTimeout = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS
+  const killGrace = opts.killGraceMs ?? KILL_GRACE_MS
   const env = toolEnv()
   const running = new Set<ChildProcess>()
   /** Processes cancel() and dispose() may kill. */
@@ -458,12 +469,27 @@ export const makeLinuxPlatform = (opts: { ownerPid: number; track?: (p: ChildPro
       const out: Buffer[] = []
       let err = ''
       let timedOut = false
+      let settled = false
+      let hard: ReturnType<typeof setTimeout> | undefined
+      // SIGTERM first; a tool that ignores it (stuck in I/O on a hung network folder) gets SIGKILL,
+      // and if its pipes still don't close (a child it started holds them) the call ends anyway.
+      // It used to settle only on 'close', so such a tool held the reply until Stop.
       const timer = setTimeout(() => {
         timedOut = true
         p.kill('SIGTERM')
-      }, o.timeoutMs ?? DEFAULT_TIMEOUT_MS)
+        hard = setTimeout(() => {
+          p.kill('SIGKILL')
+          hard = setTimeout(() => {
+            p.stdout?.destroy()
+            p.stderr?.destroy()
+            end(null)
+          }, killGrace)
+        }, killGrace)
+      }, o.timeoutMs ?? defaultTimeout)
       const done = () => {
+        settled = true
         clearTimeout(timer)
+        clearTimeout(hard)
         running.delete(p)
         killable.delete(p)
       }
@@ -471,18 +497,22 @@ export const makeLinuxPlatform = (opts: { ownerPid: number; track?: (p: ChildPro
       p.stderr!.setEncoding('utf8').on('data', (d: string) => {
         if (err.length < 4096) err += d
       })
+      p.stdin?.on('error', () => undefined)
       p.on('error', (e: NodeJS.ErrnoException) => {
+        if (settled) return
         done()
         reject(e.code === 'ENOENT' ? new Error(`${cmd} is not installed (needed for computer use on Linux)`) : e)
       })
-      p.on('close', (code) => {
+      p.on('close', (code) => end(code))
+      function end(code: number | null) {
+        if (settled) return
         done()
         if (gen !== cancelGen) return reject(cancelledError())
         if (timedOut) return o.partialOnTimeout ? resolve(Buffer.concat(out)) : reject(new Error(`${cmd} timed out`))
         if (o.failOnStderr?.test(err)) return reject(new Error(err.trim()))
         if (code === 0 || (code !== null && o.okCodes?.includes(code))) return resolve(Buffer.concat(out))
         reject(new Error(err.trim() || `${cmd} exited with ${code}`))
-      })
+      }
       if (o.input) p.stdin!.end(o.input)
     })
 
