@@ -448,6 +448,9 @@ app.whenReady().then(async () => {
   handleProtocols(rt, isQuitting)
   setAppMenu()
   await createWindow()
+  // Node loads its fetch (undici, about 15 ms) the first time it's used. Loaded a second after the
+  // window opens, it isn't in the way of the app starting, nor of the first message.
+  setTimeout(() => new Headers(), 1000)
   initUpdater()
   void offerMoveToApplications()
   if (process.env.CHAT_V2_QUIT_TEST) quitTest()
