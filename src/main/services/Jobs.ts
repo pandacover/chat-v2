@@ -179,13 +179,7 @@ export class Jobs extends Context.Service<
       })
       yield* Effect.addFinalizer(() => Effect.sync(unsubscribe))
 
-      return Jobs.of({
-        primary,
-        send,
-        newTopic,
-        setStatus,
-        remove
-      })
+      return Jobs.of({ primary, send, newTopic, setStatus, remove })
     })
   )
 }

@@ -34,9 +34,7 @@ import { shouldPause } from '../usage/decide'
 import { Usage as AccountUsage } from '../usage/Usage'
 
 /** Pushes stream events to every open window. */
-export class Broadcaster extends Context.Service<Broadcaster, { readonly send: (event: StreamEvent) => void }>()(
-  'chat-v2/Broadcaster'
-) {}
+export class Broadcaster extends Context.Service<Broadcaster, { readonly send: (event: StreamEvent) => void }>()('chat-v2/Broadcaster') {}
 
 export const NEW_SESSION_TITLE = 'New chat'
 
@@ -214,10 +212,7 @@ export class Chat extends Context.Service<
      */
     readonly setComputerMode: (input: { sessionId: string; messageId: string; mode: Mode }) => Effect.Effect<void>
     readonly switchBranch: (input: { sessionId: string; messageId: string }) => Effect.Effect<SessionView, ChatError>
-    readonly linesSince: (
-      messageId: string,
-      fromIndex: number
-    ) => Effect.Effect<{ lines: string[]; status: MessageStatus }, ChatError>
+    readonly linesSince: (messageId: string, fromIndex: number) => Effect.Effect<{ lines: string[]; status: MessageStatus }, ChatError>
     /** What happened to the last message memory looked at (this run of the app only). */
     readonly lastMemoryRun: Effect.Effect<MemoryRun | null>
     /**
@@ -542,12 +537,7 @@ export class Chat extends Context.Service<
           // Tomo's chat, past its budget after a pause: an automatic boundary first (rollover.ts).
           if (opening && partial === null) lineage = yield* rollover.check(session, lineage)
           const plan = yield* db.use((d) =>
-            planTurn(lineage, assistant, partial !== null, {
-              point: d.agentPoint,
-              tip: d.agentTip,
-              cost: d.agentCost,
-              exists: agent.hasSession
-            })
+            planTurn(lineage, assistant, partial !== null, { point: d.agentPoint, tip: d.agentTip, cost: d.agentCost, exists: agent.hasSession })
           )
           const usesComputer = computerOn(session, bot)
           // A new reply reads its message for what the user wants; continuing keeps the mode.
@@ -873,10 +863,7 @@ export class Chat extends Context.Service<
 
       const queue = Effect.fn('Chat.queue')(function* (input: { sessionId: string; text: string; from: string; post?: Post | null; via?: string | null; attachmentIds?: readonly string[] }) {
         const session = yield* db.require('Session', (d) => d.getSession(input.sessionId))
-        const { parentId, busy } = yield* db.use((d) => ({
-          parentId: d.activeLeaf(session),
-          busy: d.streamingIds(session.id).length > 0
-        }))
+        const { parentId, busy } = yield* db.use((d) => ({ parentId: d.activeLeaf(session), busy: d.streamingIds(session.id).length > 0 }))
         const turn = yield* insertUserTurn({
           sessionId: session.id,
           parentId,

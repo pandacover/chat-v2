@@ -85,10 +85,7 @@ export class SettingsStore extends Context.Service<
         const paths = yield* AppPaths
 
         const attempt = <A>(what: string, f: () => A) =>
-          Effect.try({
-            try: f,
-            catch: (cause) => new ConfigError({ message: `${what}: ${errorMessage(cause)}`, cause })
-          })
+          Effect.try({ try: f, catch: (cause) => new ConfigError({ message: `${what}: ${errorMessage(cause)}`, cause }) })
 
         // config.json is meant to be hand-editable, so it is re-read on every access.
         const readConfig = attempt('Could not read config.json', () => {
@@ -110,8 +107,7 @@ export class SettingsStore extends Context.Service<
           return out
         })
 
-        const resolveKey = (secrets: Partial<Record<KeyName, string>>, name: KeyName) =>
-          secrets[name] || process.env[ENV_KEYS[name]] || ''
+        const resolveKey = (secrets: Partial<Record<KeyName, string>>, name: KeyName) => secrets[name] || process.env[ENV_KEYS[name]] || ''
 
         const view = Effect.gen(function* () {
           const settings = yield* readConfig
@@ -149,9 +145,7 @@ export class SettingsStore extends Context.Service<
         const apiKey = Effect.fn('SettingsStore.apiKey')(function* (name: KeyName) {
           const key = resolveKey(yield* readSecrets, name)
           if (!key) {
-            return yield* new MissingApiKey({
-              message: `Add your ${LABELS[name]} API key in Settings (or set ${ENV_KEYS[name]}).`
-            })
+            return yield* new MissingApiKey({ message: `Add your ${LABELS[name]} API key in Settings (or set ${ENV_KEYS[name]}).` })
           }
           return key
         })

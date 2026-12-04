@@ -127,8 +127,7 @@ export class Attachments extends Context.Service<
           }
         }
 
-        const fileError = (what: string) => (cause: unknown) =>
-          new FileError({ message: `${what}: ${errorMessage(cause)}`, cause })
+        const fileError = (what: string) => (cause: unknown) => new FileError({ message: `${what}: ${errorMessage(cause)}`, cause })
 
         const add = Effect.fn('Attachments.add')(function* (input: NewAttachmentInput) {
           const bytes = new Uint8Array(input.data)
@@ -167,9 +166,7 @@ export class Attachments extends Context.Service<
         })
 
         const removeFiles = (files: readonly string[]) =>
-          Effect.forEach(files, (f) => Effect.promise(() => rm(f, { force: true }).catch(() => undefined)), {
-            discard: true
-          })
+          Effect.forEach(files, (f) => Effect.promise(() => rm(f, { force: true }).catch(() => undefined)), { discard: true })
 
         const discard = (id: string) =>
           Effect.sync(() => forget(id)).pipe(
@@ -204,10 +201,7 @@ export class Attachments extends Context.Service<
               blocks.push(known.block)
               continue
             }
-            const data = yield* Effect.tryPromise({
-              try: () => readFile(a.path),
-              catch: fileError(`Attachment ${a.name} is missing`)
-            })
+            const data = yield* Effect.tryPromise({ try: () => readFile(a.path), catch: fileError(`Attachment ${a.name} is missing`) })
             let block: PromptBlock
             let chars: number
             if (a.kind === 'image') {

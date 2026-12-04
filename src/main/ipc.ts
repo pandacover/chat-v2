@@ -169,19 +169,14 @@ const handlers: Record<string, Handler> = {
       return yield* (yield* Chat).view(thread.id)
     }),
   'sessions:get': (id) => Chat.use((chat) => chat.view(str(id, 'id'))),
-  'sessions:rename': (id, title) =>
-    Db.use((db) =>
-      db.use((d) => d.updateSession(str(id, 'id'), { title: str(title, 'title').trim() || NEW_SESSION_TITLE }))
-    ),
+  'sessions:rename': (id, title) => dbUse((d) => d.updateSession(str(id, 'id'), { title: str(title, 'title').trim() || NEW_SESSION_TITLE })),
   'sessions:update': (id, patch: SessionPatch) =>
-    Db.use((db) =>
-      db.use((d) =>
-        d.updateSession(str(id, 'id'), {
-          ...(patch.model !== undefined ? { model: patch.model || null } : {}),
-          ...(patch.systemPrompt !== undefined ? { systemPrompt: patch.systemPrompt?.trim() ? patch.systemPrompt : null } : {}),
-          ...(typeof patch.pinned === 'boolean' ? { pinned: patch.pinned } : {})
-        })
-      )
+    dbUse((d) =>
+      d.updateSession(str(id, 'id'), {
+        ...(patch.model !== undefined ? { model: patch.model || null } : {}),
+        ...(patch.systemPrompt !== undefined ? { systemPrompt: patch.systemPrompt?.trim() ? patch.systemPrompt : null } : {}),
+        ...(typeof patch.pinned === 'boolean' ? { pinned: patch.pinned } : {})
+      })
     ),
   'sessions:remove': (id) =>
     Effect.gen(function* () {
@@ -230,8 +225,7 @@ const handlers: Record<string, Handler> = {
 
   'jobs:list': () => dbUse((d) => d.listJobs()),
   'jobs:primary': () => Jobs.use((j) => j.primary),
-  'jobs:send': (input) =>
-    Jobs.use((j) => j.send({ text: str(input.text, 'text'), attachmentIds: ids(input.attachmentIds) })),
+  'jobs:send': (input) => Jobs.use((j) => j.send({ text: str(input.text, 'text'), attachmentIds: ids(input.attachmentIds) })),
   'jobs:newTopic': () => Jobs.use((j) => j.newTopic),
   'jobs:setStatus': (id, status) => Jobs.use((j) => j.setStatus(str(id, 'id'), status === 'done' ? 'done' : 'open')),
   'jobs:detail': (id) => Team.use((t) => t.detail(str(id, 'id'))),
@@ -275,13 +269,9 @@ const handlers: Record<string, Handler> = {
       })
     ),
   'chat:regenerate': (input) =>
-    Chat.use((chat) =>
-      chat.regenerate({ sessionId: str(input.sessionId, 'sessionId'), assistantId: str(input.assistantId, 'assistantId') })
-    ),
+    Chat.use((chat) => chat.regenerate({ sessionId: str(input.sessionId, 'sessionId'), assistantId: str(input.assistantId, 'assistantId') })),
   'chat:continue': (input) =>
-    Chat.use((chat) =>
-      chat.continue({ sessionId: str(input.sessionId, 'sessionId'), assistantId: str(input.assistantId, 'assistantId') })
-    ),
+    Chat.use((chat) => chat.continue({ sessionId: str(input.sessionId, 'sessionId'), assistantId: str(input.assistantId, 'assistantId') })),
   // The user's Stop ends the reply; messages held behind it are answered next.
   'chat:stop': (messageId) =>
     Effect.gen(function* () {
@@ -292,18 +282,12 @@ const handlers: Record<string, Handler> = {
       if (sessionId) yield* chat.drain(sessionId).pipe(Effect.ignore)
     }),
   'chat:switchBranch': (input) =>
-    Chat.use((chat) =>
-      chat.switchBranch({ sessionId: str(input.sessionId, 'sessionId'), messageId: str(input.messageId, 'messageId') })
-    ),
+    Chat.use((chat) => chat.switchBranch({ sessionId: str(input.sessionId, 'sessionId'), messageId: str(input.messageId, 'messageId') })),
   'chat:linesSince': (messageId, fromIndex) =>
-    Chat.use((chat) =>
-      chat.linesSince(str(messageId, 'messageId'), typeof fromIndex === 'number' ? fromIndex : 0)
-    ),
+    Chat.use((chat) => chat.linesSince(str(messageId, 'messageId'), typeof fromIndex === 'number' ? fromIndex : 0)),
 
   'attachments:add': (input: NewAttachmentInput) =>
-    Attachments.use((a) =>
-      a.add({ name: str(input.name, 'name'), mime: typeof input.mime === 'string' ? input.mime : '', data: input.data })
-    ),
+    Attachments.use((a) => a.add({ name: str(input.name, 'name'), mime: typeof input.mime === 'string' ? input.mime : '', data: input.data })),
   'attachments:addVideoFile': (input: { path: string; name: string; mime: string }) =>
     Attachments.use((a) =>
       a.addVideoFile({ path: str(input.path, 'path'), name: str(input.name, 'name'), mime: typeof input.mime === 'string' ? input.mime : '' })
@@ -320,8 +304,7 @@ const handlers: Record<string, Handler> = {
         return path
       })
     }),
-  'attachments:setAnalysis': (id, analysis: AudioAnalysis) =>
-    dbUse((d) => d.setAnalysis(str(id, 'id'), analysis)),
+  'attachments:setAnalysis': (id, analysis: AudioAnalysis) => dbUse((d) => d.setAnalysis(str(id, 'id'), analysis)),
 
   'mcp:list': () => McpStore.use((m) => m.list),
   'mcp:create': (input) => McpStore.use((m) => m.create(mcpInput(input))),
@@ -363,8 +346,7 @@ const handlers: Record<string, Handler> = {
     }),
 
   'stt:microphone': () => Effect.promise(microphoneAccess),
-  'stt:transcribe': (audio: ArrayBuffer, mime) =>
-    ElevenLabs.use((e) => e.transcribe(new Uint8Array(audio), str(mime, 'mime'))),
+  'stt:transcribe': (audio: ArrayBuffer, mime) => ElevenLabs.use((e) => e.transcribe(new Uint8Array(audio), str(mime, 'mime'))),
 
   'artifacts:publish': (html) => Effect.sync(() => publishArtifact(str(html, 'html'))),
 
@@ -380,9 +362,7 @@ const handlers: Record<string, Handler> = {
       return yield* (yield* Attachments).add({ name: `screenshot-${stamp()}.png`, mime: 'image/png', data: shot.png.buffer })
     }),
   'browser:capture': (r) =>
-    Browser.use((b) => b.screenshot(rect(r))).pipe(
-      Effect.map((shot) => `data:image/png;base64,${Buffer.from(shot.png).toString('base64')}`)
-    ),
+    Browser.use((b) => b.screenshot(rect(r))).pipe(Effect.map((shot) => `data:image/png;base64,${Buffer.from(shot.png).toString('base64')}`)),
   'browser:elementAt': (x, y) => Browser.use((b) => b.elementAt(Number(x), Number(y))),
   'browser:screencast': (on) => Browser.use((b) => b.screencast(on === true)),
   'browser:saveRecording': (data: ArrayBuffer) => Effect.sync(() => saveRecording(data)),
@@ -439,10 +419,7 @@ export const registerIpc = (runtime: ManagedRuntime.ManagedRuntime<MainServices,
           Effect.map((value): IpcResult<unknown> => ({ ok: true, value })),
           Effect.catch((e) => Effect.succeed<IpcResult<unknown>>({ ok: false, error: { tag: e._tag, message: e.message } })),
           Effect.catchCause((cause) =>
-            Effect.succeed<IpcResult<unknown>>({
-              ok: false,
-              error: { tag: 'Defect', message: errorMessage(Cause.squash(cause)) }
-            })
+            Effect.succeed<IpcResult<unknown>>({ ok: false, error: { tag: 'Defect', message: errorMessage(Cause.squash(cause)) } })
           )
         )
         // A call still running when quitting starts is cut off by the shutdown; that is no error.

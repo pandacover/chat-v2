@@ -660,11 +660,7 @@ export class Team extends Context.Service<
             const job = d.getJob(jobId)
             return job ? { job, bots: d.botsOnJob(jobId), notes: d.jobNotes(jobId), schedules: d.listSchedules({ jobId }) } : undefined
           }),
-        createBot: (patch) =>
-          db.use((d) => d.createBot(patch)).pipe(
-            Effect.andThen(bots),
-            Effect.tap(() => Effect.sync(pushPresence))
-          ),
+        createBot: (patch) => db.use((d) => d.createBot(patch)).pipe(Effect.andThen(bots), Effect.tap(() => Effect.sync(pushPresence))),
         removeBot: (id) =>
           Effect.gen(function* () {
             for (const r of chat.running().filter((r) => r.botId === id)) yield* chat.stop(r.messageId)
@@ -676,10 +672,7 @@ export class Team extends Context.Service<
             return yield* bots
           }),
         setPrimary: (id) =>
-          db.use((d) => d.setPrimary(id)).pipe(
-            Effect.andThen(bots),
-            Effect.tap(() => Effect.sync(() => (changed(), pushPresence())))
-          ),
+          db.use((d) => d.setPrimary(id)).pipe(Effect.andThen(bots), Effect.tap(() => Effect.sync(() => (changed(), pushPresence())))),
         resume
       })
     })

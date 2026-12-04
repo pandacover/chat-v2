@@ -98,10 +98,7 @@ export const REJECTED: Pick<SDKRateLimitInfo, 'status'> = { status: 'rejected' }
 const withTimeout = <A>(p: Promise<A>, ms: number) =>
   new Promise<A>((resolve, reject) => {
     const t = setTimeout(() => reject(new Error('Reading usage took too long.')), ms)
-    p.then(
-      (v) => (clearTimeout(t), resolve(v)),
-      (e: unknown) => (clearTimeout(t), reject(e))
-    )
+    p.then((v) => (clearTimeout(t), resolve(v)), (e: unknown) => (clearTimeout(t), reject(e)))
   })
 
 /**

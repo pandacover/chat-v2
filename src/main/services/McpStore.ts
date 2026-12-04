@@ -60,9 +60,7 @@ const reveal = (cipher: SecretCipher, value: string): string | null => {
 const pairsOf = (raw: unknown, key: RegExp): Record<string, string> => {
   const o = raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {}
   return Object.fromEntries(
-    Object.entries(o)
-      .filter(([k, v]) => key.test(k) && typeof v === 'string')
-      .slice(0, MCP_LIMITS.pairs)
+    Object.entries(o).filter(([k, v]) => key.test(k) && typeof v === 'string').slice(0, MCP_LIMITS.pairs)
   ) as Record<string, string>
 }
 

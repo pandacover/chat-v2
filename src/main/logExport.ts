@@ -443,11 +443,7 @@ export const renderLog = (input: RenderInput): string => {
   return out.join('\n')
 }
 
-const indent = (text: string) =>
-  text
-    .split('\n')
-    .map((l) => `  ${l}`)
-    .join('\n')
+const indent = (text: string) => text.split('\n').map((l) => `  ${l}`).join('\n')
 
 // ---- The archive ---------------------------------------------------------------------------------
 

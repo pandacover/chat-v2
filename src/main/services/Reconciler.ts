@@ -143,10 +143,7 @@ export class Reconciler extends Context.Service<
       }).pipe(quiet('Memory review failed', undefined))
       yield* Effect.forkScoped(Effect.forever(Effect.sleep(TICK).pipe(Effect.andThen(tick))))
 
-      return Reconciler.of({
-        runNow: run('manual'),
-        running: Effect.sync(() => running)
-      })
+      return Reconciler.of({ runNow: run('manual'), running: Effect.sync(() => running) })
     })
   )
 }

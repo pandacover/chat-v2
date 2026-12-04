@@ -83,6 +83,5 @@ export const usageRows = ({ all, one, run }: Pick<Sql, 'all' | 'one' | 'run'>) =
   },
   usagePauses: (): UsagePause[] => all<PauseRow>('select * from usage_pauses order by resume_at').map(toPause),
   /** Removes a pause; true when there was one. */
-  deleteUsagePause: (messageId: string): boolean =>
-    Number(run('delete from usage_pauses where message_id = ?', messageId).changes) > 0
+  deleteUsagePause: (messageId: string): boolean => Number(run('delete from usage_pauses where message_id = ?', messageId).changes) > 0
 })

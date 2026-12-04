@@ -802,9 +802,7 @@ export const makeDb = (file: string) => {
     jobThreads: (jobId: string): Session[] =>
       all<SessionRow>(`select * from sessions where job_id = ? order by kind != 'shared', created_at, rowid`, jobId).map(toSession),
     streamingIds: (sessionId: string): string[] =>
-      all<{ id: string }>(`select id from messages where session_id = ? and status = 'streaming'`, sessionId).map(
-        (r) => r.id
-      ),
+      all<{ id: string }>(`select id from messages where session_id = ? and status = 'streaming'`, sessionId).map((r) => r.id),
     getMessage,
     /**
      * A reply's lines from `fromIndex` on, and its status. A window catching up on a streaming
@@ -850,13 +848,7 @@ export const makeDb = (file: string) => {
     setStatus: (messageId: string, status: MessageStatus, error: string | null = null, tailPartial = false) =>
       transaction(() => {
         if (status !== 'streaming') foldLines(messageId)
-        run(
-          'update messages set status = ?, error = ?, tail_partial = ? where id = ?',
-          status,
-          error,
-          tailPartial ? 1 : 0,
-          messageId
-        )
+        run('update messages set status = ?, error = ?, tail_partial = ? where id = ?', status, error, tailPartial ? 1 : 0, messageId)
         // A reply that ended is news in its thread until the user sees it.
         if (ENDED.has(status))
           run(`update sessions set ${NEWS_AT} where id = (select session_id from messages where id = ? and role = 'assistant')`, Date.now(), messageId)
@@ -909,12 +901,7 @@ export const makeDb = (file: string) => {
         if (!row || row.tail_partial !== 1 || row.line_count === 0) return null
         const lines = row.content.split('\n')
         const tail = lines.pop() ?? ''
-        run(
-          'update messages set content = ?, line_count = ?, tail_partial = 0 where id = ?',
-          lines.join('\n'),
-          row.line_count - 1,
-          messageId
-        )
+        run('update messages set content = ?, line_count = ?, tail_partial = 0 where id = ?', lines.join('\n'), row.line_count - 1, messageId)
         return tail
       }),
     /** Crash recovery: anything still `streaming` at startup was cut off. */
@@ -988,10 +975,7 @@ export const makeDb = (file: string) => {
     /** Pending uploads older than the cutoff were abandoned; returns their unreferenced files. */
     pruneOrphanAttachments: (olderThan: number): string[] =>
       transaction(() => {
-        const rows = all<AttachmentRow>(
-          'select * from attachments where message_id is null and created_at < ?',
-          olderThan
-        )
+        const rows = all<AttachmentRow>('select * from attachments where message_id is null and created_at < ?', olderThan)
         run('delete from attachments where message_id is null and created_at < ?', olderThan)
         return unreferenced(rows.map((r) => r.path)).files
       }),
@@ -1021,26 +1005,16 @@ export class Db extends Context.Service<
     Layer.effect(
       Db,
       Effect.acquireRelease(
-        Effect.try({
-          try: () => makeDb(file),
-          catch: (cause) => new DbError({ message: `Could not open database: ${errorMessage(cause)}`, cause })
-        }),
+        Effect.try({ try: () => makeDb(file), catch: (cause) => new DbError({ message: `Could not open database: ${errorMessage(cause)}`, cause }) }),
         (db) => Effect.sync(() => db.close())
       ).pipe(
         Effect.map((api) => {
           const use = <A>(f: (db: DbApi) => A) =>
-            Effect.try({
-              try: () => f(api),
-              catch: (cause) => new DbError({ message: errorMessage(cause), cause })
-            })
+            Effect.try({ try: () => f(api), catch: (cause) => new DbError({ message: errorMessage(cause), cause }) })
           return Db.of({
             use,
             require: (what, f) =>
-              use(f).pipe(
-                Effect.flatMap((a) =>
-                  a === undefined ? Effect.fail(new NotFound({ message: `${what} not found` })) : Effect.succeed(a)
-                )
-              )
+              use(f).pipe(Effect.flatMap((a) => a === undefined ? Effect.fail(new NotFound({ message: `${what} not found` })) : Effect.succeed(a)))
           })
         })
       )

@@ -266,10 +266,7 @@ const makeRuntime = () => {
   const minPause = Number(process.env.CHAT_V2_MIN_PAUSE_MS)
   const timing = Number.isFinite(minPause) && minPause >= 0 ? { minPauseMs: minPause, marginMs: Math.min(minPause, 15_000) } : {}
   const usage = Usage.layer((e) => sendAll('usage:event', e), timing).pipe(Layer.provide(providers))
-  const chat = Chat.layer.pipe(
-    Layer.provide(Layer.mergeAll(providers, computer, usage)),
-    Layer.provide(Layer.succeed(Broadcaster, broadcaster))
-  )
+  const chat = Chat.layer.pipe(Layer.provide(Layer.mergeAll(providers, computer, usage)), Layer.provide(Layer.succeed(Broadcaster, broadcaster)))
   // The primary bot's conversation and its jobs, over Chat.
   const jobs = Jobs.layer.pipe(
     Layer.provideMerge(chat),
@@ -319,9 +316,7 @@ ipcMain.on('window:theme', (event, theme: unknown, dimmed: unknown) => {
 })
 
 const createWindow = async () => {
-  const pinned = runtime
-    ? await runtime.runPromise(SettingsStore.use((s) => s.get)).then((s) => s.alwaysOnTop, () => false)
-    : false
+  const pinned = runtime ? await runtime.runPromise(SettingsStore.use((s) => s.get)).then((s) => s.alwaysOnTop, () => false) : false
   const win = new BrowserWindow({
     width: 1280,
     height: 840,
