@@ -120,16 +120,7 @@ export type SDKMessage =
   | SDKResultMessage
   | { type: 'rate_limit_event'; rate_limit_info: SDKRateLimitInfo; uuid: string; session_id: string }
 
-export interface PermissionAllow {
-  behavior: 'allow'
-  updatedInput?: Record<string, unknown>
-}
-export interface PermissionDeny {
-  behavior: 'deny'
-  message: string
-  interrupt?: boolean
-}
-export type PermissionResult = PermissionAllow | PermissionDeny
+export type PermissionResult = { behavior: 'allow'; updatedInput?: Record<string, unknown> } | { behavior: 'deny'; message: string; interrupt?: boolean }
 
 export type CanUseTool = (name: string, input: Record<string, unknown>, opts: { signal: AbortSignal; toolUseID: string }) => Promise<PermissionResult>
 

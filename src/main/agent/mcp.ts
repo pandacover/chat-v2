@@ -7,9 +7,9 @@ import { statSync } from 'node:fs'
 import { delimiter, isAbsolute, join } from 'node:path'
 import type { McpServerConfig, McpServerStatus } from './runtime'
 import { type McpCheck, type McpToolInfo, mcpToolKey, mcpVerdict } from '@shared/mcp'
-import type { Step } from '@shared/steps'
+import { ellipsize as short, type Step } from '@shared/steps'
 import type { McpServer } from '../services/McpStore'
-import type { RunContext, ToolModule, ToolModuleFactory } from './module'
+import { DENIED, type RunContext, type ToolModule, type ToolModuleFactory } from './module'
 
 /** How long one tool call may run before the agent runtime gives up on it. */
 const TOOL_TIMEOUT_MS = 5 * 60_000
@@ -79,8 +79,6 @@ export const mcpConfig = (s: Pick<McpServer, 'transport' | 'command' | 'args' | 
   return { type: 'stdio', command: s.command, args: s.args, env, timeout: TOOL_TIMEOUT_MS }
 }
 
-const short = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1).trimEnd()}…` : s)
-
 /** The prompt section for one server: what it is, its tools by name, and that what they return is data. */
 export const mcpInstructions = (s: Pick<McpServer, 'name' | 'note' | 'tools' | 'access' | 'toolAccess'>) => {
   const usable = (s.tools ?? []).filter((t) => mcpVerdict(s, t.name) !== 'block')
@@ -103,8 +101,6 @@ export const mcpInstructions = (s: Pick<McpServer, 'name' | 'note' | 'tools' | '
  * itself marks destructive.
  */
 export type McpAsk = (ctx: RunContext, title: string, detail: string, signal: AbortSignal, deputy: boolean) => Promise<boolean>
-
-const DENIED = 'The user denied this.'
 
 /**
  * Every argument of a call, for its approval card and step line: `key: value`, JSON for what isn't

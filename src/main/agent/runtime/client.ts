@@ -266,17 +266,13 @@ export async function* streamResponse(body: Record<string, unknown>, o: ClientOp
 /** The events of an opened stream, until it ends; throws ApiError when it fails or is cut off. */
 async function* events(stream: ReadableStream<Uint8Array>, o: ClientOptions): AsyncGenerator<ResponseEvent> {
   let ended = false
+  const failed = (err: { code?: string; message?: string } | undefined, fallback: string) => {
+    const { kind, retryable } = classify(null, err?.code ?? null, err?.message ?? '')
+    return new ApiError(kind, err?.message ?? fallback, null, err?.code ?? null, retryable)
+  }
   for await (const e of sseEvents(stream, o.signal, o.idleTimeoutMs ?? idleTimeoutMs())) {
-    if (e.type === 'error') {
-      const err = e as { code?: string; message?: string }
-      const { kind, retryable } = classify(null, err.code ?? null, err.message ?? '')
-      throw new ApiError(kind, err.message ?? 'The API stopped with an error.', null, err.code ?? null, retryable)
-    }
-    if (e.type === 'response.failed') {
-      const r = (e.response ?? {}) as { error?: { code?: string; message?: string } }
-      const { kind, retryable } = classify(null, r.error?.code ?? null, r.error?.message ?? '')
-      throw new ApiError(kind, r.error?.message ?? 'The response failed.', null, r.error?.code ?? null, retryable)
-    }
+    if (e.type === 'error') throw failed(e as { code?: string; message?: string }, 'The API stopped with an error.')
+    if (e.type === 'response.failed') throw failed((e.response as { error?: { code?: string; message?: string } } | undefined)?.error, 'The response failed.')
     yield e
     if (e.type === 'response.completed' || e.type === 'response.incomplete') ended = true
   }

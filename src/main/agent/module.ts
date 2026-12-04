@@ -49,6 +49,31 @@ export interface ToolModule {
   readonly end?: () => Promise<void>
 }
 
+/** Whether `name` is one of the tool set's own tools: its server's, or a built-in it brings. */
+export const ownsTool = (m: ToolModule, name: string) => name.startsWith(`mcp__${m.name}__`) || (m.builtins?.includes(name) ?? false)
+
+/** What the model is told of a call the user refused. */
+export const DENIED = 'The user denied this.'
+
+/** What a tool's work behind a tool set answers: words for the model, and a step line for the user. */
+export interface ToolResult {
+  ok: boolean
+  text: string
+  step: Step | null
+}
+
+const asContent = async (ctx: RunContext, r: ToolResult) => {
+  if (r.step) await ctx.step(r.step)
+  return { content: [{ type: 'text' as const, text: r.ok ? r.text : `Error: ${r.text}` }], ...(r.ok ? {} : { isError: true }) }
+}
+
+/** Runs a tool's work and answers with its result; a throw is an error result. */
+export const guarded = (ctx: RunContext, f: () => Promise<ToolResult>) =>
+  f().then(
+    (r) => asContent(ctx, r),
+    (e: unknown) => asContent(ctx, { ok: false, text: e instanceof Error ? e.message : String(e), step: null })
+  )
+
 /** Builds a tool set for one reply. The driver calls each factory once per reply it runs. */
 export type ToolModuleFactory = (ctx: RunContext) => ToolModule
 

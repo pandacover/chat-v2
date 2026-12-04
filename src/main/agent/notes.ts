@@ -2,11 +2,6 @@
 // touched, progress). Job notes are working state, so bots write them directly, unlike long-term
 // memory; they are stored as records in the job's scope (memoryStore.writeNote) and loaded into
 // the prompt of the bots on the job, and the primary's, while the job is active (jobNotesBlock).
-//
-// TODO(jobs): not registered yet. Once sessions have a job_id, the driver puts it in
-// RunContext.jobId, and Chat.toolSets adds noteModule for replies on a job:
-//   noteModule((jobId, note, origin) => Effect.runPromise(db.use((d) => d.writeNote(jobId, note, origin))))
-// and the reply's instructions get jobNotesBlock(d.jobNotes(jobId)).
 import { createSdkMcpServer, tool } from './runtime'
 import { z } from 'zod'
 import type { JobNoteKind, MemoryRecord } from '@shared/types'

@@ -23,18 +23,14 @@
 // the job's shared thread, which the primary and the user read.
 import { createSdkMcpServer, tool } from './runtime'
 import { z } from 'zod'
-import type { Step } from '@shared/steps'
 import type { Bot, BotPatch, Effort } from '@shared/types'
 import { MODULES, RULE_IDS, RULE_ITEMS, type ModuleId, type RuleId, type Rules, type Verdict, cleanRules, ruleValue } from '@shared/rules'
 import { MODELS, isOpenAIModel, modelName } from '@shared/models'
-import type { RunContext, ToolModuleFactory } from './module'
+import { ellipsize } from '@shared/steps'
+import { guarded, type RunContext, type ToolModuleFactory, type ToolResult } from './module'
 
 /** What a tool call comes to: the text the model gets, and the step line the user sees. */
-export interface TeamResult {
-  ok: boolean
-  text: string
-  step: Step | null
-}
+export type TeamResult = ToolResult
 
 /** The work behind the tools (services/Team.ts). */
 export interface TeamDeps {
@@ -112,7 +108,6 @@ export const botPatchFrom = (input: BotInput, before: Bot | null): { patch: BotP
 
 const toolsLabel = (ms: readonly ModuleId[]) => ms.map((m) => MODULES.find((x) => x.id === m)?.label ?? m).join(', ') || 'none'
 const verdictWord = (v: Verdict) => (v === 'allow' ? 'allowed' : v === 'ask' ? 'asks you' : 'blocked')
-const cut = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1).trimEnd()}…` : s)
 
 /** What the approval card says a change does: a line per thing it sets, before → after when it changes a bot. */
 export const describeBotChange = (patch: BotPatch, before: Bot | null): string[] => {
@@ -131,7 +126,7 @@ export const describeBotChange = (patch: BotPatch, before: Bot | null): string[]
     }
   }
   if (patch.instructions !== undefined && patch.instructions !== before?.instructions)
-    lines.push(`${before ? 'New instructions' : 'Instructions'}: ${patch.instructions ? cut(patch.instructions, 700) : 'none'}`)
+    lines.push(`${before ? 'New instructions' : 'Instructions'}: ${patch.instructions ? ellipsize(patch.instructions, 700) : 'none'}`)
   return lines
 }
 
@@ -144,10 +139,9 @@ export const rosterLines = (bots: readonly Bot[], me: Bot, connections?: Connect
     .filter((b) => b.id !== me.id)
     .map((b) => {
       const about = (b.instructions ?? '').split('\n').find((l) => l.trim())?.trim().slice(0, 160)
-      const tools = b.modules.map((m) => MODULES.find((x) => x.id === m)?.label ?? m).join(', ')
       const servers = connections?.get(b.id) ?? []
       const connected = servers.length ? `; MCP servers: ${servers.join(', ')}` : ''
-      return `- ${b.name}${b.isPrimary ? ' (the primary)' : ''}${about ? `: ${about}` : ''} (tools: ${tools || 'none beyond memory and notes'}${connected})`
+      return `- ${b.name}${b.isPrimary ? ' (the primary)' : ''}${about ? `: ${about}` : ''} (tools: ${b.modules.length ? toolsLabel(b.modules) : 'none beyond memory and notes'}${connected})`
     })
     .join('\n')
 
@@ -200,17 +194,6 @@ You can't open jobs, and you post only in the job you were given: if the work ne
 The other bots:
 ${roster}`
 }
-
-const asContent = async (ctx: RunContext, r: TeamResult) => {
-  if (r.step) await ctx.step(r.step)
-  return { content: [{ type: 'text' as const, text: r.ok ? r.text : `Error: ${r.text}` }], ...(r.ok ? {} : { isError: true }) }
-}
-
-const guarded = (ctx: RunContext, f: () => Promise<TeamResult>) =>
-  f().then(
-    (r) => asContent(ctx, r),
-    (e: unknown) => asContent(ctx, { ok: false, text: e instanceof Error ? e.message : String(e), step: null })
-  )
 
 /** The tool set, for a reply of any bot. */
 export const teamModule =

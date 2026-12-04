@@ -7,6 +7,7 @@
 // actions) still go to the user's card. Pure, apart from what services/Chat.ts gives it.
 import { RULE_ITEMS } from '@shared/rules'
 import type { ApprovalKind } from '../computer/interaction'
+import { jsonObjectIn } from './stuck'
 
 export interface DeputyContext {
   /** The primary bot: the one approving. */
@@ -46,17 +47,10 @@ export const deputyPrompt = (c: DeputyContext, request: { title: string; detail:
 
 /** The deputy's answer, or null when it isn't the JSON asked for (then the user decides). */
 export const parseDeputy = (reply: string): { approve: boolean; why: string } | null => {
-  const start = reply.indexOf('{')
-  const end = reply.lastIndexOf('}')
-  if (start === -1 || end <= start) return null
-  try {
-    const raw = JSON.parse(reply.slice(start, end + 1)) as Record<string, unknown>
-    if (typeof raw.approve !== 'boolean') return null
-    const why = typeof raw.why === 'string' ? raw.why.replace(/\s+/g, ' ').trim().slice(0, 300) : ''
-    return { approve: raw.approve, why }
-  } catch {
-    return null
-  }
+  const raw = jsonObjectIn(reply)
+  if (typeof raw?.approve !== 'boolean') return null
+  const why = typeof raw.why === 'string' ? raw.why.replace(/\s+/g, ' ').trim().slice(0, 300) : ''
+  return { approve: raw.approve, why }
 }
 
 /** Normalised for matching: lower case, curly quotes made straight, runs of space made one. */

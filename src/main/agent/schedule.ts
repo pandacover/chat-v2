@@ -13,14 +13,9 @@
 import { createSdkMcpServer, tool } from './runtime'
 import { z } from 'zod'
 import { MAX_ACTIVE_PER_BOT, MIN_INTERVAL_MINUTES } from '@shared/schedules'
-import type { Step } from '@shared/steps'
-import type { RunContext, ToolModuleFactory } from './module'
+import { guarded, type RunContext, type ToolModuleFactory, type ToolResult } from './module'
 
-export interface ScheduleResult {
-  ok: boolean
-  text: string
-  step: Step | null
-}
+export type ScheduleResult = ToolResult
 
 /** What schedule_task is given. */
 export interface ScheduleInput {
@@ -57,17 +52,6 @@ export const scheduleInstructions = (primary: boolean, place: 'chat' | 'thread' 
   const newJob = primary && place !== 'own' ? ' new_job opens a new job for a bot on each run instead.' : ''
   return `You can't wait inside a reply, and nothing wakes you but a message, so schedule your own later work with the schedule tools (load them with ${LOAD}). schedule_task(message, ...) wakes you here later with message, once (in_minutes, or at a local time) or repeating (every_minutes, or cron in local time), with an optional end (until, max_runs)${who}.${newJob} When it comes due, the message arrives in this thread as a turn of its own and you work on it, with this thread's history; nothing runs or costs anything in between. Use it for work that has to be spaced out or done later (the next session of a recurring task, a check after something settles), then end your reply. Write the message as what to do then. The reply to a wake-up you set yourself is kept in the job's thread and goes to no one: message whoever needs to hear. ${limits}`
 }
-
-const asContent = async (ctx: RunContext, r: ScheduleResult) => {
-  if (r.step) await ctx.step(r.step)
-  return { content: [{ type: 'text' as const, text: r.ok ? r.text : `Error: ${r.text}` }], ...(r.ok ? {} : { isError: true }) }
-}
-
-const guarded = (ctx: RunContext, f: () => Promise<ScheduleResult>) =>
-  f().then(
-    (r) => asContent(ctx, r),
-    (e: unknown) => asContent(ctx, { ok: false, text: e instanceof Error ? e.message : String(e), step: null })
-  )
 
 /** The tool set, for a reply on a job or in the primary's chat with the user. */
 export const scheduleModule =
