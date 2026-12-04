@@ -100,6 +100,8 @@ export interface ReplyHooks {
   rateLimit?(info: unknown): void
   /** A tool call started (true) or the last one running ended (false): the bot is working, or thinking again. */
   tool?(running: boolean): void
+  /** The model call failed and is being retried (`attempt` from 1), or went through again (0): the page shows it reconnecting. */
+  retry?(attempt: number): void
   /** What came for the reply while it ran (steering), taken once: it reaches the model with the next tool result. */
   steer?(): string | null
 }
@@ -518,6 +520,7 @@ export const makeAgent = (deps: AgentDeps): AgentApi => {
           }
           if (m.type === 'system' && m.subtype === 'api_retry') {
             retries = Math.max(retries, m.attempt)
+            hooks.retry?.(m.attempt)
             continue
           }
           // A subagent's messages; the reply is the main thread's.
@@ -538,7 +541,10 @@ export const makeAgent = (deps: AgentDeps): AgentApi => {
             watch?.step((m.message as { id?: string }).id ?? m.uuid)
             if (m.error) failure = { kind: m.error, text: textOf(m.message.content) }
             // A call went through: retries before it are over.
-            else retries = 0
+            else if (retries > 0) {
+              retries = 0
+              hooks.retry?.(0)
+            }
             if (m.error === 'rate_limit') limited('')
             // A tool call: the text before it is done, so a step line can come now.
             if (m.message.content.some((b) => b.type === 'tool_use')) checkServers()

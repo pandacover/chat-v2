@@ -263,6 +263,8 @@ describe('replies', () => {
     ])
     // What streamed before the error is kept.
     expect((await t.run(Chat.use((c) => c.view(s.id)))).path[1]!.message).toMatchObject({ status: 'error', content: 'Partial ' })
+    // Each retry reaches the page while it runs, so the reply shows as reconnecting.
+    expect(t.events.flatMap((e) => (e.type === 'retrying' ? [e.attempt] : []))).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10])
     await t.runtime.dispose()
   })
 

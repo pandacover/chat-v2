@@ -452,6 +452,8 @@ export type StreamEvent =
   | { type: 'title'; sessionId: string; title: string }
   /** Memory changed after a message (learned in the background, so this can arrive any time). */
   | { type: 'memory'; sessionId: string; added: string[]; removed: string[] }
+  /** The reply's model call failed and is being retried (`attempt` from 1), or went through again (0). */
+  | { type: 'retrying'; messageId: string; attempt: number }
   /** A file the assistant added to its reply mid-run (a screenshot it saved for the user). */
   | { type: 'attachment'; messageId: string; attachment: Attachment }
   /** What computer use waits on the user for (an approval, a Show-me step); null once nothing. */

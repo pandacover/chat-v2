@@ -32,7 +32,10 @@
   } = $props()
 
   let text = $state('')
-  let uploading = $state(0)
+  /** Files on their way in: each shows as a chip at once, until it is stored (or fails). */
+  let uploads = $state<Array<{ key: number; name: string; size: number }>>([])
+  let uploadSeq = 0
+  const uploading = $derived(uploads.length)
   let dragging = $state(false)
   let focused = $state(false)
   let textarea: HTMLTextAreaElement | undefined = $state()
@@ -108,8 +111,10 @@
   const isVideo = (f: File) => VIDEO_FILE.test(f.name) || (f.type.startsWith('video/') && !/\.m?ts$/i.test(f.name))
 
   const addFiles = async (files: Iterable<File>) => {
-    for (const file of files) {
-      uploading += 1
+    // Every file shows at once, by name, before any of them is read.
+    const queued = [...files].map((file) => ({ file, key: ++uploadSeq }))
+    uploads.push(...queued.map(({ file, key }) => ({ key, name: file.name || 'pasted-image.png', size: file.size })))
+    for (const { file, key } of queued) {
       try {
         // A video on disk is copied by the main process: it may be far too big to pass through here.
         // Undefined: it failed (and said why); null: it isn't on disk, so it is read here like any file.
@@ -124,7 +129,7 @@
           if (added.kind === 'audio' && data) void app.analyzeDraft(added, data)
         }
       } finally {
-        uploading -= 1
+        uploads = uploads.filter((u) => u.key !== key)
       }
     }
     textarea?.focus()
@@ -269,7 +274,16 @@
   {#if app.draftAttachments.length > 0 || uploading > 0}
     <div class="flex flex-wrap items-center gap-1.5 px-3 pt-3">
       {#each app.draftAttachments as a (a.id)}<AttachmentChip attachment={a} onremove={() => removeAttachment(a)} />{/each}
-      {#if uploading > 0}<span class="px-1 text-[12px] text-fg-3" in:fade>Uploading…</span>{/if}
+      {#each uploads as u (u.key)}
+        <!-- A file on its way in: its chip, by name, at once; the stored file takes its place. -->
+        <div class="flex h-11 items-center gap-2.5 rounded-xl bg-card pr-3 pl-1.5 shadow-[0_0_0_1px_var(--ring)]" data-uploading in:pop>
+          <div class="grid size-8 animate-pulse place-items-center rounded-lg bg-bubble text-fg-3" aria-hidden="true"><Icon name="paperclip" size={14} /></div>
+          <div class="min-w-0 leading-tight">
+            <div class="max-w-36 truncate text-[12.5px] text-fg-2">{u.name}</div>
+            <div class="thinking text-[11px]">Uploading…</div>
+          </div>
+        </div>
+      {/each}
       {#if app.analyzing.size > 0}<span class="thinking px-1 text-[12px]" in:fade>Finding the beat…</span>{/if}
     </div>
   {/if}
@@ -342,19 +356,22 @@
       {/if}
     </button>
     <button
-      class="ml-0.5 grid size-[34px] shrink-0 place-items-center rounded-full transition-[background-color,color,transform] duration-150 active:scale-[0.94] {stopping || canSend || answering
+      class="ml-0.5 grid size-[34px] shrink-0 place-items-center rounded-full transition-[background-color,color,transform] duration-150 active:scale-[0.94] {(stopping && !app.stoppingHere) || canSend || answering
         ? 'bg-solid text-on-solid hover:bg-solid-hover'
         : 'bg-wash text-fg-4'}"
+      aria-busy={stopping && app.stoppingHere}
       use:tip={stopping
-        ? computerOn
+        ? app.stoppingHere
+          ? 'Stopping…'
+          : computerOn
           ? { text: 'Stop. Works from any app too', kbd: stopShortcutLabel(isMac) }
           : 'Stop generating'
         : { text: answering ? 'Answer the step' : 'Send', kbd: 'Enter' }}
-      disabled={!stopping && !canSend && !answering}
+      disabled={stopping ? app.stoppingHere : !canSend && !answering}
       onclick={() => (stopping ? app.stop() : submit())}
     >
       {#key stopping}
-        <span in:pop={{ duration: 160 }}><Icon name={stopping ? 'stop' : 'arrowUp'} size={17} stroke={2} /></span>
+        <span in:pop={{ duration: 160 }} class={stopping && app.stoppingHere ? 'animate-pulse' : ''}><Icon name={stopping ? 'stop' : 'arrowUp'} size={17} stroke={2} /></span>
       {/key}
       <span class="sr-only">{stopping ? 'Stop' : 'Send'}</span>
     </button>

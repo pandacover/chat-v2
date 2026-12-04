@@ -576,6 +576,7 @@ export class Chat extends Context.Service<
               r.working = on
               active()
             },
+            retry: (attempt) => broadcaster.send({ type: 'retrying', messageId: assistant.id, attempt }),
             // A bot's own thread: what other bots send it meanwhile steers this reply.
             ...(session.kind === 'worker' ? { steer: () => steer(session.id) } : {})
           }

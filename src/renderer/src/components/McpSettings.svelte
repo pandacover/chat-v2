@@ -131,7 +131,9 @@
     void test(id)
   }
 
-  const set = (id: string, input: McpServerInput) => app.changeMcp(() => window.api.mcp.update(id, input))
+  // A switch flips at once; it flips back if the change didn't go through.
+  const set = (id: string, input: Pick<McpServerInput, 'enabled' | 'access' | 'toolAccess'>) =>
+    app.changeMcp(() => window.api.mcp.update(id, input), app.mcpWith(id, input))
 
   const remove = async (id: string) => {
     confirmDelete = null
@@ -150,7 +152,10 @@
   }
 
   const usedBy = (s: McpServerView, botId: string) => s.bots === 'all' || s.bots.includes(botId)
-  const toggleBot = (s: McpServerView, botId: string) => app.changeMcp(() => window.api.mcp.setBot(s.id, botId, !usedBy(s, botId)))
+  const toggleBot = (s: McpServerView, botId: string) => {
+    const on = !usedBy(s, botId)
+    return app.changeMcp(() => window.api.mcp.setBot(s.id, botId, on), app.mcpWithBot(s.id, botId, on))
+  }
 
   // Pasting the JSON a server's README gives.
   let importing = $state(false)

@@ -222,7 +222,7 @@
 
 {#snippet item({ entry: e, need }: Row)}
   {@const s = e.session}
-  {@const active = (app.view?.session.id ?? '') === e.key || (!!app.view && app.view.session.id === app.ownThreadOf(e.job)?.id)}
+  {@const active = app.shownId === e.key || (app.shownId !== '' && app.shownId === app.ownThreadOf(e.job)?.id)}
   {@const owner = app.team ? (app.bots.find((b) => b.id === e.job.ownerBotId) ?? app.primaryBot) : null}
   <div class="chat-row group relative">
     {#if renaming === s.id}
@@ -349,7 +349,7 @@
 
     <!-- The primary bot's conversation: everything said without picking a job goes here. -->
     <div class="chat-row group relative">
-      <button class="nav-item !gap-2.5 {app.isPrimary ? 'on' : ''}" data-primary-entry onclick={() => app.openPrimary()}>
+      <button class="nav-item !gap-2.5 {app.showingPrimary ? 'on' : ''}" data-primary-entry onclick={() => app.openPrimary()}>
         <BotAvatar bot={app.primaryBot} size={20} />
         <span class="min-w-0 flex-1 truncate font-medium">{app.primaryBot?.name ?? 'Tomo'}</span>
         {#if app.isPrimary ? app.hasDraft(app.view?.session.id ?? '') : false}<span class="grid shrink-0 place-items-center text-blue" use:tip={'Unsent draft'}><Icon name="pen" size={13} /></span>{/if}

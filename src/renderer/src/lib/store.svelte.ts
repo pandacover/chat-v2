@@ -1,8 +1,9 @@
 import { SvelteMap, SvelteSet } from 'svelte/reactivity'
 import { parseContentCached, type ArtifactBlock } from '@shared/artifacts'
+import { Latest, Optimist } from './optimistic'
 import type { ComputerDoing, ComputerMode, ComputerWait } from '@shared/computer'
 import type { UpdateState } from '@shared/types'
-import type { McpServerView } from '@shared/mcp'
+import type { McpServerInput, McpServerView } from '@shared/mcp'
 import type { Schedule } from '@shared/schedules'
 import type {
   Attachment,
@@ -16,6 +17,7 @@ import type {
   ListedSession,
   MemoryView,
   Message,
+  PathNode,
   Presence,
   SessionPatch,
   SessionView,
@@ -64,6 +66,38 @@ export interface Draft {
 
 const DRAFTS_KEY = 'chat-v2.drafts'
 
+/** A message the user sent that the main process hasn't taken yet. */
+export interface Outgoing {
+  id: number
+  /** The chat it was sent in ('' is the new chat). */
+  sessionId: string
+  text: string
+  attachments: Attachment[]
+}
+
+/** A message that stands in on the page until the real one comes back. */
+const standIn = (over: Partial<Message> & Pick<Message, 'id' | 'role'>): Message => ({
+  sessionId: '',
+  parentId: null,
+  activeChildId: null,
+  content: '',
+  status: 'complete',
+  lineCount: 0,
+  model: null,
+  error: null,
+  createdAt: Date.now(),
+  attachments: [],
+  usage: null,
+  authorBotId: null,
+  post: null,
+  ...over
+})
+
+/** Puts back what an optimistic change took out of a list, where it was, unless it is back already. */
+const restoreInto = <T extends { id: string }>(list: T[], removed: Array<{ item: T; at: number }>) => {
+  for (const { item, at } of removed) if (!list.some((x) => x.id === item.id)) list.splice(Math.min(at, list.length), 0, item)
+}
+
 const loadDrafts = (): Array<[string, Draft]> => {
   try {
     const raw = JSON.parse(localStorage.getItem(DRAFTS_KEY) ?? '{}') as Record<string, Draft>
@@ -111,8 +145,24 @@ class AppState {
   isPrimary = $derived(this.view?.session.kind === 'primary')
   /** Each job by its thread, for labelling turns and finding a thread's job. */
   jobByThread = $derived(new Map(this.jobs.flatMap((j) => (j.threadId ? [[j.threadId, j] as const] : []))))
-  /** A message sent to the primary that is still on its way, shown until its turn lands. */
-  pending = $state<{ text: string; attachments: Attachment[] } | null>(null)
+  /**
+   * Messages on their way, shown in their chat the moment they are sent (with the reply starting
+   * under the last), until the turn lands. Taken back if the send fails; the composer gets the
+   * text and files back.
+   */
+  outbox = $state<Outgoing[]>([])
+  /** The open chat's messages on their way. */
+  pending = $derived(this.outbox.filter((o) => o.sessionId === (this.view?.session.id ?? '')))
+  /** The chat being opened: the sidebar marks it at once, before its messages load. */
+  opening = $state<string | null>(null)
+  /** The chat the sidebar marks as open: the one being opened, else the one open. */
+  shownId = $derived(this.opening ?? this.view?.session.id ?? '')
+  /** The sidebar marks Tomo's conversation as open (it is, or it is being opened). */
+  showingPrimary = $derived(this.opening !== null ? this.opening === this.primaryId : this.view?.session.kind === 'primary')
+  /** Replies the user stopped, until they end: Stop shows that it was pressed. */
+  stopping = new SvelteSet<string>()
+  /** Replies whose model call dropped and is being retried, with the attempt: they show as reconnecting. */
+  retrying = new SvelteMap<string, number>()
   /** The job the open thread is on (a job's thread, or a bot's own thread on it); none in the primary's conversation. */
   currentJob = $derived.by<Job | null>(() => {
     const view = this.view
@@ -221,6 +271,20 @@ class AppState {
 
   private toastSeq = 0
   private backfilling = new Map<string, Promise<void>>()
+  /** Optimistic changes in flight, newest first per thing they change (lib/optimistic.ts). */
+  private optimist = new Optimist()
+  /** Opening a chat: only the newest open shows (a slow first click can't win over a second). */
+  private nav = new Latest()
+  private outSeq = 0
+  private standInSeq = 0
+
+  /**
+   * Runs an optimistic action: `apply` shows it now and returns what takes it back; a failure takes
+   * it back and shows why. Resolves to the call's result, or undefined when it failed.
+   */
+  private optimistic<A>(key: string, apply: () => (() => void) | void, call: () => Promise<A>, settle?: (result: A) => void, resync?: () => void) {
+    return this.optimist.run({ key, apply, call, settle, resync, fail: (e) => this.toast(describe(e)) })
+  }
 
   // Derived rather than getters: these are read all over the layout, and a getter would
   // re-scan (and for artifacts, re-parse) the whole conversation on every streamed line.
@@ -519,11 +583,51 @@ class AppState {
     if (servers) this.mcpServers = servers
   }
 
-  /** Runs a change to the MCP servers and keeps the list it returns; true when it went through. */
-  async changeMcp(f: () => Promise<McpServerView[]>) {
-    const servers = await this.attempt(f)
-    if (servers) this.mcpServers = servers
-    return servers !== undefined
+  /** The servers with one server's switches (on, access, its tools' access) changed, as a change will leave them. */
+  mcpWith(id: string, input: Pick<McpServerInput, 'enabled' | 'access' | 'toolAccess'>) {
+    return (servers: McpServerView[]) =>
+      servers.map((s) =>
+        s.id !== id
+          ? s
+          : {
+              ...s,
+              ...(input.enabled !== undefined ? { enabled: input.enabled } : {}),
+              ...(input.access !== undefined ? { access: input.access } : {}),
+              ...(input.toolAccess !== undefined ? { toolAccess: input.toolAccess } : {})
+            }
+      )
+  }
+
+  /** The servers with a bot given or taken a server, as setBot leaves them. */
+  mcpWithBot(id: string, botId: string, on: boolean) {
+    const all = this.bots.map((b) => b.id)
+    return (servers: McpServerView[]) =>
+      servers.map((s) => {
+        if (s.id !== id) return s
+        const had = s.bots === 'all' ? all : s.bots
+        const bots = on ? (s.bots === 'all' || had.includes(botId) ? s.bots : [...had, botId]) : had.filter((b) => b !== botId)
+        return { ...s, bots }
+      })
+  }
+
+  /**
+   * Runs a change to the MCP servers and keeps the list it returns; true when it went through.
+   * `predict`, for a change whose outcome is plain (a switch), shows it at once, until the list comes back.
+   */
+  async changeMcp(f: () => Promise<McpServerView[]>, predict?: (servers: McpServerView[]) => McpServerView[]) {
+    const servers = await this.optimistic(
+      'mcp',
+      () => {
+        if (!predict) return
+        const was = this.mcpServers
+        this.mcpServers = predict($state.snapshot(was) as McpServerView[])
+        return () => (this.mcpServers = was)
+      },
+      f,
+      (list) => (this.mcpServers = list),
+      () => void this.loadMcp()
+    )
+    return servers.ok
   }
 
   async loadSchedules() {
@@ -533,8 +637,23 @@ class AppState {
 
   /** The user cancels a schedule (from the job's bar, or Settings › Scheduled). */
   async cancelSchedule(id: string) {
-    const ended = await this.attempt(() => api.schedules.cancel(id))
-    if (ended !== undefined) this.toast('Schedule cancelled', 'info')
+    // Gone from the lists at once; it comes back if the main process couldn't cancel it.
+    const ended = await this.optimistic(
+      `schedule:${id}`,
+      () => {
+        const fromList = this.schedules.findIndex((x) => x.id === id)
+        const removed = fromList >= 0 ? this.schedules.splice(fromList, 1).map((item) => ({ item, at: fromList })) : []
+        const detail = this.jobDetail
+        const fromDetail = detail ? detail.schedules.findIndex((x) => x.id === id) : -1
+        const removedDetail = detail && fromDetail >= 0 ? detail.schedules.splice(fromDetail, 1).map((item) => ({ item, at: fromDetail })) : []
+        return () => {
+          restoreInto(this.schedules, removed)
+          if (detail && this.jobDetail === detail) restoreInto(detail.schedules, removedDetail)
+        }
+      },
+      () => api.schedules.cancel(id)
+    )
+    if (ended.ok) this.toast('Schedule cancelled', 'info')
     await this.loadSchedules()
     if (this.jobDetail) await this.loadJobDetail(this.jobDetail.job.id)
   }
@@ -545,9 +664,25 @@ class AppState {
   }
 
   async updateBot(id: string, patch: BotPatch) {
-    const bots = await this.attempt(() => api.bots.update(id, patch))
-    if (bots) this.bots = bots
-    return bots !== undefined
+    // A bot's fields are its patch's: they show at once (its avatar, name and model everywhere).
+    const bots = await this.optimistic(
+      `bot:${id}`,
+      () => {
+        const at = this.bots.findIndex((b) => b.id === id)
+        const before = this.bots[at]
+        if (!before) return
+        const was = $state.snapshot(before) as Bot
+        this.bots[at] = { ...was, ...patch }
+        return () => {
+          const now = this.bots.findIndex((b) => b.id === id)
+          if (now >= 0) this.bots[now] = was
+        }
+      },
+      () => api.bots.update(id, patch),
+      (list) => (this.bots = list),
+      () => void this.loadBots()
+    )
+    return bots.ok
   }
 
   /** A new worker bot; resolves to it. */
@@ -587,7 +722,19 @@ class AppState {
   /** Opens the primary bot's conversation. */
   async openPrimary() {
     if (this.isPrimary) return void (await this.reloadPrimary())
-    const view = await this.attempt(() => api.jobs.primary())
+    await this.navigate(this.primaryId, () => api.jobs.primary())
+  }
+
+  /**
+   * Opens a chat: the sidebar marks it at once (`opening`), and its messages show when they load.
+   * Only the newest open lands: one the user clicked away from before it loaded is dropped.
+   */
+  private async navigate(id: string | null, load: () => Promise<SessionView>) {
+    const ticket = this.nav.take()
+    this.opening = id
+    const view = await this.attempt(load)
+    if (!ticket.current()) return
+    this.opening = null
     if (view) this.setView(view)
   }
 
@@ -612,31 +759,97 @@ class AppState {
     if (id) await this.open(id)
   }
 
+  /** Sets a field of a job on show, and returns what sets it back. */
+  private patchJob<K extends keyof Job>(id: string, field: K, value: Job[K]) {
+    const job = this.jobs.find((j) => j.id === id)
+    if (!job) return
+    const was = job[field]
+    job[field] = value
+    return () => {
+      const now = this.jobs.find((j) => j.id === id)
+      if (now) now[field] = was
+    }
+  }
+
   async setJobStatus(id: string, status: JobStatus) {
-    await this.attempt(() => api.jobs.setStatus(id, status))
-    await this.refreshJobs()
+    await this.optimistic(
+      `job-status:${id}`,
+      () => this.patchJob(id, 'status', status),
+      () => api.jobs.setStatus(id, status),
+      () => void this.refreshJobs(),
+      () => void this.refreshJobs()
+    )
   }
 
   /** Approvals on a job go to the user again: Tomo stops answering them. */
   async stopApproving(id: string) {
-    await this.attempt(() => api.jobs.stopApproving(id))
-    await this.refreshJobs()
+    await this.optimistic(
+      `job-approver:${id}`,
+      () => this.patchJob(id, 'approvesForUser', null),
+      () => api.jobs.stopApproving(id),
+      () => void this.refreshJobs(),
+      () => void this.refreshJobs()
+    )
+  }
+
+  /** Shows a new title on a thread and its job (the sidebar, the open chat), and returns what puts the old one back. */
+  private retitle(sessionId: string | null, jobId: string | null, title: string) {
+    const session = sessionId ? this.sessions.find((s) => s.id === sessionId) : undefined
+    const job = jobId ? this.jobs.find((j) => j.id === jobId) : sessionId ? this.jobByThread.get(sessionId) : undefined
+    const threadId = sessionId ?? job?.threadId ?? null
+    const open = threadId && this.view?.session.id === threadId ? this.view : null
+    const was = { session: session?.title, job: job?.title, open: open?.session.title }
+    if (session) session.title = title
+    if (job) job.title = title
+    if (open) open.session.title = title
+    return () => {
+      // Only what still shows this title goes back: a title the model set meanwhile stays.
+      if (session && session.title === title && was.session !== undefined) session.title = was.session
+      if (job && job.title === title && was.job !== undefined) job.title = was.job
+      if (open && open.session.title === title && was.open !== undefined) open.session.title = was.open
+    }
   }
 
   async renameJob(id: string, title: string) {
-    await this.attempt(() => api.jobs.rename(id, title))
-    const job = this.jobs.find((j) => j.id === id)
-    if (job?.threadId && this.view?.session.id === job.threadId) this.view.session.title = title
-    await this.refreshSessions()
+    const threadId = this.jobs.find((j) => j.id === id)?.threadId ?? null
+    await this.optimistic(
+      `title:${threadId ?? id}`,
+      () => this.retitle(threadId, id, title),
+      () => api.jobs.rename(id, title),
+      () => void this.refreshSessions(),
+      () => void this.refreshSessions()
+    )
+  }
+
+  /**
+   * Takes a job and its threads off the list, and returns what puts them back. Nothing is thrown
+   * away here: the draft goes once the main process has deleted the job.
+   */
+  private hideJob(job: Job | undefined, threadId: string | null) {
+    const sessionGone = (s: ListedSession) => s.id === threadId || (!!job && s.jobId === job.id)
+    const sessions = this.sessions.flatMap((item, at) => (sessionGone(item) ? [{ item, at }] : []))
+    const jobs = job ? this.jobs.flatMap((item, at) => (item.id === job.id ? [{ item, at }] : [])) : []
+    if (sessions.length) this.sessions = this.sessions.filter((s) => !sessionGone(s))
+    if (jobs.length) this.jobs = this.jobs.filter((j) => j.id !== job!.id)
+    return () => {
+      restoreInto(this.sessions, sessions)
+      restoreInto(this.jobs, jobs)
+    }
   }
 
   async removeJob(id: string) {
     const job = this.jobs.find((j) => j.id === id)
-    if (job?.threadId) this.discardDraft(job.threadId)
-    const open = !!job?.threadId && this.view?.session.id === job.threadId
-    await this.attempt(() => api.jobs.remove(id))
+    const threadId = job?.threadId ?? null
+    const open = !!threadId && this.view?.session.id === threadId
+    const done = await this.optimistic(
+      `remove:${id}`,
+      () => this.hideJob(job, threadId),
+      () => api.jobs.remove(id)
+    )
+    if (!done.ok) return void (await this.refreshSessions())
+    if (threadId) this.discardDraft(threadId)
     await this.refreshSessions()
-    if (open) await this.openPrimary()
+    if (open && this.view?.session.id === threadId) await this.openPrimary()
     else if (this.isPrimary) await this.reloadPrimary()
   }
 
@@ -691,8 +904,21 @@ class AppState {
 
   /** Keeps the window above other apps (saved, and applied by the main process). */
   async setPinned(on: boolean) {
-    const view = await this.attempt(() => api.settings.update({ settings: { alwaysOnTop: on } }))
-    if (view) this.settings = view
+    await this.optimistic(
+      'always-on-top',
+      () => {
+        const settings = this.settings
+        if (!settings) return
+        const was = settings.settings.alwaysOnTop
+        settings.settings.alwaysOnTop = on
+        return () => {
+          if (this.settings === settings) settings.settings.alwaysOnTop = was
+        }
+      },
+      () => api.settings.update({ settings: { alwaysOnTop: on } }),
+      (view) => (this.settings = view),
+      () => void this.loadSettings()
+    )
   }
 
   /** Installs a fresh view and catches up any replies that are still streaming. */
@@ -717,8 +943,7 @@ class AppState {
   }
 
   async open(sessionId: string) {
-    const view = await this.attempt(() => api.sessions.get(sessionId))
-    if (view) this.setView(view)
+    await this.navigate(sessionId, () => api.sessions.get(sessionId))
   }
 
   /**
@@ -726,14 +951,17 @@ class AppState {
    * before it is resumed). Nothing happens to a conversation that is empty or just divided.
    */
   async newSession() {
-    const view = await this.attempt(() => api.jobs.newTopic())
-    if (view) this.setView(view)
+    await this.navigate(this.primaryId, () => api.jobs.newTopic())
   }
 
   async rename(id: string, title: string) {
-    await this.attempt(() => api.sessions.rename(id, title))
-    if (this.view?.session.id === id) this.view.session.title = title
-    await this.refreshSessions()
+    await this.optimistic(
+      `title:${id}`,
+      () => this.retitle(id, null, title),
+      () => api.sessions.rename(id, title),
+      () => void this.refreshSessions(),
+      () => void this.refreshSessions()
+    )
   }
 
   /** The thread an Export log is being written for, so its button waits. */
@@ -754,16 +982,35 @@ class AppState {
   }
 
   async pin(id: string, pinned: boolean) {
-    await this.attempt(() => api.sessions.update(id, { pinned }))
-    await this.refreshSessions()
+    await this.optimistic(
+      `pin:${id}`,
+      () => {
+        const session = this.sessions.find((s) => s.id === id)
+        if (!session) return
+        const was = session.pinnedAt
+        session.pinnedAt = pinned ? (was ?? Date.now()) : null
+        return () => {
+          const now = this.sessions.find((s) => s.id === id)
+          if (now) now.pinnedAt = was
+        }
+      },
+      () => api.sessions.update(id, { pinned }),
+      () => void this.refreshSessions(),
+      () => void this.refreshSessions()
+    )
   }
 
   /** Deletes a thread's job (and so the thread). */
   async remove(id: string) {
     const job = this.jobByThread.get(id)
     if (job) return this.removeJob(job.id)
+    const done = await this.optimistic(
+      `remove:${id}`,
+      () => this.hideJob(undefined, id),
+      () => api.sessions.remove(id)
+    )
+    if (!done.ok) return void (await this.refreshSessions())
     this.discardDraft(id)
-    await this.attempt(() => api.sessions.remove(id))
     await this.refreshSessions()
     if (this.view?.session.id === id) await this.openPrimary()
   }
@@ -782,9 +1029,27 @@ class AppState {
       if (Object.keys(rest).length === 0) return
       patch = rest
     }
-    await this.attempt(() => api.sessions.update(view.session.id, patch))
+    const id = view.session.id
+    const changed = { ...patch }
+    delete changed.pinned
+    const ok = await this.optimistic(
+      `session:${id}`,
+      () => {
+        // The chat's model and instructions show at once (the picker, the bar).
+        const session = this.view?.session
+        if (!session || session.id !== id) return
+        const was = { model: session.model, systemPrompt: session.systemPrompt }
+        Object.assign(session, changed)
+        return () => {
+          const now = this.view?.session
+          if (now?.id === id) Object.assign(now, was)
+        }
+      },
+      () => api.sessions.update(id, patch)
+    )
+    if (!ok.ok) return
     if (this.isPrimary) await this.reloadPrimary()
-    else await this.open(view.session.id)
+    else await this.reloadThread(id)
   }
 
   /** The thread a message is in: in the primary's conversation, each turn is in its job's. */
@@ -792,21 +1057,36 @@ class AppState {
     return this.find(messageId)?.sessionId ?? this.view?.session.id ?? ''
   }
 
-  private async afterTurn(view: SessionView | undefined) {
+  /**
+   * Shows a turn's result. `from` is the chat it was asked in: the user may have opened another
+   * meanwhile, and then the result waits for them there (nothing pulls them back).
+   */
+  private async afterTurn(view: SessionView | undefined, from: string) {
     if (!view) return
     const last = view.path.at(-1)?.message
     if (last?.status === 'streaming') this.liveIds.add(last.id)
+    for (const n of view.path) if (n.message.status === 'streaming') this.liveIds.add(n.message.id)
+    const here = this.view?.session.id ?? ''
     // An action on a turn of the primary's conversation answers with its thread; the conversation stays open.
-    if (this.isPrimary && view.session.kind !== 'primary') {
-      for (const n of view.path) if (n.message.status === 'streaming') this.liveIds.add(n.message.id)
-      await this.reloadPrimary()
-    } else this.setView(view)
+    if (this.isPrimary && view.session.kind !== 'primary') await this.reloadPrimary()
+    else if (here === from || here === view.session.id) this.setView(view)
     await this.refreshSessions()
+  }
+
+  /**
+   * Shows a message in its chat the moment it is sent, with the reply starting under it, until the
+   * turn lands; returns what takes it back. The composer puts the text back if the send fails.
+   */
+  private enqueue(sessionId: string, text: string, attachments: Attachment[]) {
+    const out: Outgoing = { id: ++this.outSeq, sessionId, text, attachments }
+    this.outbox.push(out)
+    return () => (this.outbox = this.outbox.filter((o) => o.id !== out.id))
   }
 
   /** A message to the primary bot, in its own conversation. */
   private async sendToPrimary(text: string, attachments: Attachment[]) {
-    this.pending = { text, attachments }
+    const from = this.view?.session.id ?? ''
+    const done = this.enqueue(from, text, attachments)
     try {
       const view = await this.attempt(() => api.jobs.send({ text, attachmentIds: attachments.map((a) => a.id) }))
       if (!view) return false
@@ -816,86 +1096,213 @@ class AppState {
       await this.refreshSessions()
       return true
     } finally {
-      this.pending = null
+      // After the view that holds the real message, so it never blinks out in between.
+      done()
     }
   }
 
   async send(text: string, attachments: Attachment[]) {
     if (this.isPrimary) return this.sendToPrimary(text, attachments)
     let view = this.view
-    // The new chat gets its row now, with whatever was picked for it.
-    const created = !view
-    if (!view) {
-      view = (await this.attempt(() => api.sessions.create())) ?? null
-      if (!view) return false
-      const fresh = $state.snapshot(this.fresh)
-      const id = view.session.id
-      if (Object.keys(fresh).length > 0) await this.attempt(() => api.sessions.update(id, fresh))
+    const from = view?.session.id ?? ''
+    // It shows in the chat now; the main process takes it in the meantime.
+    const done = this.enqueue(from, text, attachments)
+    try {
+      // The new chat gets its row now, with whatever was picked for it.
+      const created = !view
+      if (!view) {
+        view = (await this.attempt(() => api.sessions.create())) ?? null
+        if (!view) return false
+        const fresh = $state.snapshot(this.fresh)
+        const id = view.session.id
+        if (Object.keys(fresh).length > 0) await this.attempt(() => api.sessions.update(id, fresh))
+      }
+      const parentId = view.path.at(-1)?.message.id ?? view.session.rootId
+      const sessionId = view.session.id
+      const result = await this.attempt(() => api.chat.send({ sessionId, parentId, text, attachmentIds: attachments.map((a) => a.id) }))
+      if (created) {
+        // Don't leave an empty chat behind when the first message didn't go through.
+        if (!result) void api.sessions.remove(sessionId).catch(() => {})
+        else this.fresh = {}
+      }
+      await this.afterTurn(result, from)
+      return result !== undefined
+    } finally {
+      done()
     }
-    const parentId = view.path.at(-1)?.message.id ?? view.session.rootId
-    const sessionId = view.session.id
-    const result = await this.attempt(() =>
-      api.chat.send({ sessionId, parentId, text, attachmentIds: attachments.map((a) => a.id) })
-    )
-    if (created) {
-      // Don't leave an empty chat behind when the first message didn't go through.
-      if (!result) void api.sessions.remove(sessionId).catch(() => {})
-      else this.fresh = {}
+  }
+
+  /**
+   * Shows a turn's new branch at once: the path up to `index`, then `tail` (the message as edited,
+   * a reply starting). Returns what puts the path back, unless something else replaced it meanwhile.
+   */
+  private branchAt(index: number, tail: Message[]) {
+    const view = this.view
+    if (!view || index < 0) return
+    const was = view.path
+    const next: PathNode[] = [...was.slice(0, index), ...tail.map((message) => ({ message, siblingIds: [], siblingIndex: 0 }))]
+    view.path = next
+    // The path as the view holds it (state wraps what it is given), to tell whether it is still on show.
+    const shown = view.path
+    return () => {
+      if (this.view === view && view.path === shown) view.path = was
     }
-    await this.afterTurn(result)
-    return result !== undefined
+  }
+
+  /** A reply starting, until the real one comes back. */
+  private replyStandIn(sessionId: string, authorBotId: string | null) {
+    return standIn({ id: `stand-in-${++this.standInSeq}`, role: 'assistant', sessionId, status: 'streaming', authorBotId })
+  }
+
+  /** The bot answering in the open chat. */
+  private get answeringBot() {
+    return this.currentBot?.id ?? null
   }
 
   async edit(messageId: string, text: string, attachmentIds: string[]) {
     const view = this.view
     if (!view) return
-    await this.afterTurn(await this.attempt(() => api.chat.edit({ sessionId: this.sessionOf(messageId), messageId, text, attachmentIds })))
+    const from = view.session.id
+    const sessionId = this.sessionOf(messageId)
+    const result = await this.optimistic(
+      `turn:${from}`,
+      () => {
+        const index = view.path.findIndex((n) => n.message.id === messageId)
+        const old = view.path[index]?.message
+        if (!old) return
+        const kept = old.attachments.filter((a) => attachmentIds.includes(a.id))
+        const edited = standIn({ ...$state.snapshot(old), id: `stand-in-${++this.standInSeq}`, content: text, attachments: kept })
+        return this.branchAt(index, [edited, this.replyStandIn(sessionId, this.answeringBot)])
+      },
+      () => api.chat.edit({ sessionId, messageId, text, attachmentIds })
+    )
+    await this.afterTurn(result.ok ? result.value : undefined, from)
   }
 
   async regenerate(assistantId: string) {
     const view = this.view
     if (!view) return
-    await this.afterTurn(await this.attempt(() => api.chat.regenerate({ sessionId: this.sessionOf(assistantId), assistantId })))
+    const from = view.session.id
+    const sessionId = this.sessionOf(assistantId)
+    const result = await this.optimistic(
+      `turn:${from}`,
+      () => {
+        const index = view.path.findIndex((n) => n.message.id === assistantId)
+        const old = view.path[index]?.message
+        if (!old) return
+        return this.branchAt(index, [this.replyStandIn(sessionId, old.authorBotId)])
+      },
+      () => api.chat.regenerate({ sessionId, assistantId })
+    )
+    await this.afterTurn(result.ok ? result.value : undefined, from)
   }
 
   async continueReply(assistantId: string) {
     const view = this.view
     if (!view) return
-    await this.afterTurn(await this.attempt(() => api.chat.continue({ sessionId: this.sessionOf(assistantId), assistantId })))
+    const from = view.session.id
+    const result = await this.optimistic(
+      `turn:${from}`,
+      () => {
+        // The paused reply picks up at once: it shows as running again.
+        const message = this.find(assistantId)
+        if (!message || message.status === 'streaming') return
+        const was = message.status
+        message.status = 'streaming'
+        return () => {
+          if (message.status === 'streaming') message.status = was
+        }
+      },
+      () => api.chat.continue({ sessionId: this.sessionOf(assistantId), assistantId })
+    )
+    await this.afterTurn(result.ok ? result.value : undefined, from)
+  }
+
+  /**
+   * Stops a reply: Stop shows as pressed at once, and the reply ends when the main process says so
+   * (its last lines still land). If the stop didn't go through, Stop is back.
+   */
+  private async stopReply(id: string) {
+    await this.optimistic(
+      `stop:${id}`,
+      () => {
+        this.stopping.add(id)
+        return () => this.stopping.delete(id)
+      },
+      () => api.chat.stop(id)
+    )
   }
 
   async stop() {
     const id = this.view?.path.findLast((n) => n.message.status === 'streaming')?.message.id
-    if (id) await this.attempt(() => api.chat.stop(id))
+    if (id) await this.stopReply(id)
+  }
+
+  /** The open chat has a reply that the user stopped and that hasn't ended yet. */
+  // A getter: a derived over the set can go stale when read outside a component.
+  get stoppingHere() {
+    return this.view?.path.some((n) => n.message.status === 'streaming' && this.stopping.has(n.message.id)) ?? false
   }
 
   /** Take over in the browser: the reply driving it stops, wherever it runs. */
   async takeOverBrowser() {
     const id = this.control.by?.messageId
-    if (id) await this.attempt(() => api.chat.stop(id))
+    if (id) await this.stopReply(id)
     else await this.stop()
   }
 
+  /**
+   * Answers what computer use waits on: the card goes at once. Nothing on the computer happens
+   * until the main process has the answer; if it didn't get there, the card is back.
+   */
+  private answerWait(id: string, call: () => Promise<unknown>) {
+    return this.optimistic(
+      `wait:${id}`,
+      () => {
+        const wait = this.computerWait
+        if (!wait || wait.id !== id) return
+        this.computerWait = null
+        return () => {
+          if (this.computerWait === null) this.computerWait = wait
+        }
+      },
+      call
+    )
+  }
+
   async approve(id: string, approved: boolean) {
-    await this.attempt(() => api.computer.approve(id, approved))
+    await this.answerWait(id, () => api.computer.approve(id, approved))
   }
 
   async teachDone(id: string) {
-    await this.attempt(() => api.computer.teachDone(id))
+    await this.answerWait(id, () => api.computer.teachDone(id))
   }
 
   /** Switches a running computer reply between doing it and showing how. */
   async setComputerMode(messageId: string, mode: ComputerMode) {
     const view = this.view
     if (!view) return
-    await this.attempt(() => api.computer.setMode(this.sessionOf(messageId), messageId, mode))
+    await this.optimistic(
+      `computer-mode:${messageId}`,
+      () => {
+        const was = this.computerModes.get(messageId)
+        this.computerModes.set(messageId, mode)
+        return () => {
+          if (this.computerModes.get(messageId) !== mode) return
+          if (was === undefined) this.computerModes.delete(messageId)
+          else this.computerModes.set(messageId, was)
+        }
+      },
+      () => api.computer.setMode(this.sessionOf(messageId), messageId, mode)
+    )
   }
 
   async switchBranch(messageId: string) {
     const view = this.view
     if (!view) return
+    const from = view.session.id
     const next = await this.attempt(() => api.chat.switchBranch({ sessionId: this.sessionOf(messageId), messageId }))
-    if (next) this.setView(next)
+    if (next && this.view?.session.id === from) this.setView(next)
   }
 
   async fork(messageId: string) {
@@ -903,9 +1310,10 @@ class AppState {
     if (!view) return
     const next = await this.attempt(() => api.sessions.fork(this.sessionOf(messageId), messageId))
     if (!next) return
-    this.setView(next)
     await this.refreshSessions()
     this.toast('Forked into a new job', 'info')
+    // Opens the fork, unless the user went elsewhere meanwhile.
+    if (this.view === view) this.setView(next)
   }
 
   private find(messageId: string): Message | undefined {
@@ -1076,6 +1484,13 @@ class AppState {
       if (this.view?.session.id === e.sessionId) this.view.session.title = e.title
       return
     }
+    if (e.type === 'retrying') {
+      if (e.attempt > 0) this.retrying.set(e.messageId, e.attempt)
+      else this.retrying.delete(e.messageId)
+      return
+    }
+    // Anything streaming in again means the connection is back.
+    if ((e.type === 'line' || e.type === 'done') && this.retrying.size > 0) this.retrying.delete(e.messageId)
     const message = this.find(e.messageId)
     if (e.type === 'done') {
       // A reply that ended where the user is looking (its thread, or Tomo's conversation it shows
@@ -1104,6 +1519,7 @@ class AppState {
       if (e.model) m.model = e.model
       if (e.status === 'error' && e.error) this.toast(e.error)
       this.liveIds.delete(e.messageId)
+      this.stopping.delete(e.messageId)
       this.computerDoing.delete(e.messageId)
       this.computerModes.delete(e.messageId)
     })

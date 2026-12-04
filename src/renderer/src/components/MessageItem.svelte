@@ -185,8 +185,11 @@
     return { destroy: () => el.removeEventListener('input', fit) }
   }
 
+  /** The retry the reply's model call is on, while its connection is being restored (0 when it isn't). */
+  const reconnecting = $derived(streaming ? (app.retrying.get(message.id) ?? 0) : 0)
+
   const notice: Record<string, string> = {
-    interrupted: 'Interrupted when the app closed.',
+    interrupted: 'Tomo closed before this reply finished. Everything so far is kept.',
     stopped: 'Stopped.',
     error: 'Something went wrong.'
   }
@@ -362,9 +365,16 @@
       <ComputerWaitCard wait={shownWait} held={waitHeld} />
     {:else if placeholder}
       <StepList steps={[]} live running {doing} {browsing} />
-    {:else if streaming && blocks.length === 0}
+    {:else if streaming && blocks.length === 0 && !reconnecting}
       <div class="flex h-[26px] items-center gap-2.5 text-[14px]" aria-live="polite">
         <Mascot size={20} state="thinking" /><span class="thinking">Thinking</span>
+      </div>
+    {/if}
+    {#if reconnecting}
+      <!-- The model call dropped and is being retried: what streamed so far stays, and the reply goes on by itself. -->
+      <div class="flex h-[26px] items-center gap-2 text-[13px] text-fg-3" aria-live="polite" data-reconnecting in:fade={{ duration: 160 }}>
+        <span class="size-1.5 animate-pulse rounded-full bg-current"></span>
+        Connection dropped. Reconnecting{reconnecting > 1 ? ` (try ${reconnecting})` : ''}…
       </div>
     {/if}
     {#if computerRun}
@@ -402,7 +412,9 @@
         </span>
         <span class="flex items-center gap-1">
           {#if message.status !== 'error' || message.content}
-            <button class="btn solid sm" disabled={busy} onclick={() => app.continueReply(message.id)}>Continue</button>
+            <button class="btn solid sm" disabled={busy} data-resume={message.status === 'interrupted' || undefined} onclick={() => app.continueReply(message.id)}
+              >{message.status === 'interrupted' ? 'Resume' : 'Continue'}</button
+            >
           {/if}
           <button class="btn sm" disabled={busy} onclick={() => app.regenerate(message.id)}>Retry</button>
         </span>

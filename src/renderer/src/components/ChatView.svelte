@@ -28,16 +28,18 @@
   let pinned = $state(true)
 
   const view = $derived(app.view)
-  // A message to Tomo shows at once, so the conversation isn't empty while it is on its way.
-  const empty = $derived((!view || view.path.length === 0) && !app.pending)
-  /** The message on its way, and Tomo thinking, until the turn lands. */
+  // A message shows the moment it is sent, so the chat isn't empty (or behind) while it is on its way.
+  const empty = $derived((!view || view.path.length === 0) && app.pending.length === 0)
+  /** The messages on their way, and the reply starting under them, until the turn lands. */
   const pendingNodes = $derived.by<PathNode[]>(() => {
-    const p = app.pending
-    if (!p || !app.isPrimary) return []
+    const out = app.pending
+    if (out.length === 0) return []
     const base = { sessionId: '', parentId: null, activeChildId: null, lineCount: 0, model: null, error: null, createdAt: 0, usage: null, attachments: [], post: null }
+    const node = (message: PathNode['message']): PathNode => ({ message, siblingIds: [], siblingIndex: 0 })
     return [
-      { message: { ...base, id: 'pending-user', role: 'user', content: p.text, status: 'complete', authorBotId: null, attachments: p.attachments }, siblingIds: [], siblingIndex: 0 },
-      { message: { ...base, id: 'pending-reply', role: 'assistant', content: '', status: 'streaming', authorBotId: app.primaryBot?.id ?? null }, siblingIds: [], siblingIndex: 0 }
+      ...out.map((p) => node({ ...base, id: `pending-user-${p.id}`, role: 'user', content: p.text, status: 'complete', authorBotId: null, attachments: p.attachments })),
+      // A reply already running answers these next; until then one starts under them.
+      ...(app.streaming ? [] : [node({ ...base, id: 'pending-reply', role: 'assistant', content: '', status: 'streaming', authorBotId: app.currentBot?.id ?? null })])
     ]
   })
   /** Voice on a new chat: the composer docks, the rest fades, and the mascot takes the centre. */
@@ -318,7 +320,8 @@
       </div>
     </div>
   {:else if view}
-    <div class="relative min-h-0 flex-1">
+    <!-- Another chat is being opened: this one steps back at once, until the other's messages load. -->
+    <div class="relative min-h-0 flex-1 transition-opacity duration-150 {app.opening !== null && app.opening !== view.session.id ? 'opacity-50' : ''}" data-opening={app.opening !== null && app.opening !== view.session.id ? '' : undefined}>
       <!-- The thread runs on under the composer's glass, and fades out in the strip below it. -->
       <div bind:this={scroller} {onscroll} class="h-full overflow-y-auto thread-fade">
         <div bind:this={thread} class="mx-auto flex max-w-[760px] flex-col gap-6 px-8 pt-6" style="padding-bottom: {dockH + 24}px">
