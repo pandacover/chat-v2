@@ -413,6 +413,9 @@ export const signIn = async (
     const timer = setTimeout(() => reject(err('timeout', 'Sign-in timed out.')), o.timeoutMs ?? 5 * 60_000)
     const onAbort = () => reject(err('aborted', 'Sign-in was cancelled.'))
     o.signal?.addEventListener('abort', onAbort, { once: true })
+    // Cancelled while the server was starting (the await above): the listener came too late to hear
+    // it, and the wait would hold the port until the timeout.
+    if (o.signal?.aborted) onAbort()
     cleanup = () => {
       cleanup = () => {}
       clearTimeout(timer)
@@ -459,8 +462,8 @@ export const signIn = async (
   callback.catch(() => {})
 
   try {
-    await deps.openExternal(url)
-    const cb = await callback
+    // A browser launch that never returns (a stuck xdg-open) can't hold sign-in past its timeout or a cancel.
+    const cb = await Promise.race([Promise.resolve(deps.openExternal(url)).then(() => callback), callback])
     cleanup()
     const tok = await tokenRequest(
       deps,

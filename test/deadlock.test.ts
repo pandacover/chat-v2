@@ -297,3 +297,27 @@ describe('SQLite across processes', () => {
     again.close()
   })
 })
+
+describe('child processes', () => {
+  test("reading the login shell's PATH ends even when the profile leaves a process holding its output", async () => {
+    if (process.platform === 'win32') return
+    const { readLoginPath } = await import('../src/main/agent/mcp')
+    const dir = mkdtempSync(join(tmpdir(), 'tomo-shell-'))
+    dirs.push(dir)
+    // A "shell" whose profile starts a daemon that inherits stdout, then runs the command and exits.
+    const shell = join(dir, 'fake-shell')
+    writeFileSync(shell, '#!/bin/sh\nsleep 5 &\nexec /bin/sh -c "$2"\n', { mode: 0o755 })
+    const before = process.env.SHELL
+    process.env.SHELL = shell
+    try {
+      const t0 = Date.now()
+      const path = await Promise.race([readLoginPath(3000), new Promise<string>((r) => setTimeout(() => r('hung'), 2500))])
+      // Before the fix it waited for the daemon to exit ('close' needs every holder of the pipe).
+      expect(path).not.toBe('hung')
+      expect(path).toBe(process.env.PATH ?? null)
+      expect(Date.now() - t0).toBeLessThan(2000)
+    } finally {
+      process.env.SHELL = before
+    }
+  })
+})
