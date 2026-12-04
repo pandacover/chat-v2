@@ -34,10 +34,7 @@ export interface StoredServer extends Omit<McpServerView, 'env' | 'headers'> {
 }
 
 /** A server as replies use it: pairs' values in plain text. */
-export interface McpServer extends Omit<McpServerView, 'env' | 'headers'> {
-  env: Record<string, string>
-  headers: Record<string, string>
-}
+export type McpServer = StoredServer
 
 const VERDICTS: readonly Verdict[] = ['allow', 'ask', 'block']
 const TRANSPORTS: readonly McpTransport[] = ['stdio', 'http', 'sse']
