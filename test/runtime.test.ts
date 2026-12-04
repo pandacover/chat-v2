@@ -601,3 +601,43 @@ describe('accountUsage', () => {
     expect(api.requests).toHaveLength(0)
   })
 })
+
+describe('ChatGPT sign-in requests', () => {
+  const chatgpt = { kind: 'chatgpt' as const, token: async () => 'chatgpt-token' }
+
+  test('a ChatGPT sign-in sends no parameters it refuses; an API key keeps truncation', async () => {
+    const signedIn = fakeApi(text('Hi'))
+    await run('hi', opts(signedIn.fetch, { credentials: chatgpt }))
+    const body = signedIn.requests[0]!.body
+    expect(signedIn.requests[0]!.headers.get('authorization')).toBe('Bearer chatgpt-token')
+    for (const p of ['truncation', 'max_output_tokens', 'temperature', 'top_p', 'metadata', 'user', 'safety_identifier', 'prompt_cache_retention', 'background', 'conversation', 'previous_response_id'])
+      expect(body).not.toHaveProperty(p)
+    expect((body.input as Array<{ role?: string }>).some((i) => i.role === 'system')).toBe(false)
+
+    const keyed = fakeApi(text('Hi'))
+    await run('hi', opts(keyed.fetch))
+    expect(keyed.requests[0]!.body.truncation).toBe('auto')
+  })
+
+  test("a refused parameter shows OpenAI's own message and the parameter, not just the status", async () => {
+    const api = fakeApi(
+      httpError(400, { code: 'subscription_sharing_unsupported_capability', message: 'This parameter is not supported with ChatGPT tokens.', type: 'invalid_request_error', param: 'truncation' } as never)
+    )
+    const msgs = await run('hi', opts(api.fetch, { credentials: chatgpt }))
+    expect(resultOf(msgs).result).toBe('API Error: 400 This parameter is not supported with ChatGPT tokens. (parameter: truncation)')
+  })
+
+  test('a `detail` body and a plain-text body are shown as they are', async () => {
+    const detail = fakeApi(new Response(JSON.stringify({ detail: 'Unsupported model for this plan.' }), { status: 400, headers: { 'content-type': 'application/json' } }))
+    expect(resultOf(await run('hi', opts(detail.fetch, { credentials: chatgpt }))).result).toBe('API Error: 400 Unsupported model for this plan.')
+
+    const list = fakeApi(new Response(JSON.stringify({ detail: [{ msg: 'field required' }, { msg: 'bad value' }] }), { status: 400 }))
+    expect(resultOf(await run('hi', opts(list.fetch, { credentials: chatgpt }))).result).toBe('API Error: 400 field required; bad value')
+
+    const plain = fakeApi(new Response('Bad request from upstream', { status: 400 }))
+    expect(resultOf(await run('hi', opts(plain.fetch, { credentials: chatgpt }))).result).toBe('API Error: 400 Bad request from upstream')
+
+    const empty = fakeApi(new Response('', { status: 400 }))
+    expect(resultOf(await run('hi', opts(empty.fetch, { credentials: chatgpt }))).result).not.toBe('API Error: 400 400')
+  })
+})

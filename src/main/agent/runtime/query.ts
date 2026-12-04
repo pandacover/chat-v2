@@ -643,8 +643,9 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
       reasoning: reasoning(),
       include: ['reasoning.encrypted_content'],
       prompt_cache_key: sessionId,
-      // Past the context window, the oldest turns are dropped instead of the call failing.
-      truncation: 'auto'
+      // Past the context window, the oldest turns are dropped instead of the call failing. A ChatGPT
+      // sign-in refuses this parameter with a 400, so it is only sent with an API key.
+      ...(o.credentials?.kind === 'chatgpt' ? {} : { truncation: 'auto' })
     }
     const items: Item[] = []
     let text = ''

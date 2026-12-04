@@ -85,18 +85,40 @@ export const classify = (status: number | null, code: string | null, message: st
   return { kind: 'server_error', retryable: true }
 }
 
-const errorFrom = async (res: Response): Promise<ApiError> => {
-  let message = `${res.status} ${res.statusText}`.trim()
+/**
+ * What a failed response said. OpenAI's usual body is `{ error: { message, code, param } }`, but a
+ * ChatGPT sign-in can also answer `{ detail: "..." }` (or a list of `{ msg }`), and a proxy plain
+ * text, so each is read; the status text is often empty, so it is never the only words.
+ */
+export const errorFrom = async (res: Response): Promise<ApiError> => {
+  let raw = ''
+  try {
+    raw = await res.text()
+  } catch {
+    // No body.
+  }
+  let message = ''
   let code: string | null = null
   try {
-    const body = (await res.json()) as { error?: { message?: string; code?: string | null; type?: string } | string; detail?: unknown }
-    const e = typeof body.error === 'object' ? body.error : null
+    const body = JSON.parse(raw) as { error?: { message?: string; code?: string | null; type?: string; param?: string | null } | string; detail?: unknown; message?: unknown }
+    const e = body.error && typeof body.error === 'object' ? body.error : null
     if (e?.message) message = e.message
     else if (typeof body.error === 'string') message = body.error
+    else if (typeof body.detail === 'string') message = body.detail
+    else if (Array.isArray(body.detail))
+      message = body.detail
+        .map((d) => (typeof d === 'string' ? d : typeof d?.msg === 'string' ? d.msg : ''))
+        .filter(Boolean)
+        .join('; ')
+    else if (typeof body.message === 'string') message = body.message
     code = e?.code ?? e?.type ?? null
+    if (e?.param && !message.includes(e.param)) message = `${message || 'Invalid parameter'} (parameter: ${e.param})`
+    if (!message && code) message = code
   } catch {
-    // Not JSON.
+    // Not JSON: the text itself.
+    message = raw.replace(/\s+/g, ' ').trim().slice(0, 300)
   }
+  if (!message) message = res.statusText.trim() || 'No details were given.'
   const after = Number(res.headers.get('retry-after'))
   const { kind, retryable } = classify(res.status, code, message)
   return new ApiError(kind, `API Error: ${res.status} ${message}`, res.status, code, retryable, Number.isFinite(after) && after > 0 ? after : null)
