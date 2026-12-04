@@ -23,7 +23,8 @@ import { Broadcaster, Chat } from './services/Chat'
 import { ChatGpt, makeChatGpt } from './services/ChatGpt'
 import { Agent, type AgentDeps, type QueryFn } from './agent/driver'
 import type { RunContext } from './agent/module'
-import { ComputerUse, type Platform, makePlatform, supported } from './computer'
+import { ComputerUse, type Platform, makePathCache, makePlatform, supported } from './computer'
+import { fileStore } from './computer/fastpath'
 import { makeElectronOverlay } from './computer/overlay'
 import { type Bitmap, type Pointer, makePointer } from './computer/point'
 import { isSensitive } from './memory'
@@ -203,6 +204,9 @@ const computerLayer = Layer.unwrap(
   Effect.gen(function* () {
     const db = yield* Db
     const settings = yield* SettingsStore
+    const appPaths = yield* AppPaths
+    // Show me, try it first (beta): the fastest paths, saved per task.
+    const paths = makePathCache(fileStore(join(appPaths.root, 'fast-paths.json')))
     const remember = async (fact: string, ctx: RunContext) => {
       if (!(await Effect.runPromise(settings.get)).memoryModel) throw new Error('Memory is off in Settings, so nothing was saved.')
       if (isSensitive(fact)) throw new Error("That looks like a password, key or account number, which memory doesn't keep.")
@@ -230,7 +234,7 @@ const computerLayer = Layer.unwrap(
       ...(fake?.capture ? { capture: fake.capture } : {}),
       ...(linuxNoOverlay ? { unavailable: 'Point needs the computer-use overlay, which is off on Linux unless CHAT_V2_LINUX_OVERLAY=1 (it needs a compositing window manager).' } : {})
     }
-    return ComputerUse.layer({ platform, overlay, remember })
+    return ComputerUse.layer({ platform, overlay, remember, paths })
   })
 )
 

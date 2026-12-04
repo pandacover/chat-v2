@@ -30,7 +30,7 @@ const mcp = (server: string, names: readonly string[], rule: RuleId) => names.ma
 
 /** Every tool a tool set brings, by its full name, and the rule it falls under. Bash is decided by its command. */
 const TOOL_RULES: ReadonlyMap<string, RuleId> = new Map<string, RuleId>([
-  ...mcp('computer', ['look_at_screen', 'ui_elements', 'list_windows', 'wait', 'teach_step', 'clear_highlight'], 'computer.look'),
+  ...mcp('computer', ['look_at_screen', 'ui_elements', 'list_windows', 'wait', 'teach_step', 'clear_highlight', 'start_scout', 'finish_scout', 'revise_path', 'guide_path'], 'computer.look'),
   ...mcp('computer', ['click', 'type_text', 'press_keys', 'scroll', 'drag', 'move_mouse', 'open', 'focus_window'], 'computer.act'),
   ...mcp('computer', ['ask_approval'], 'computer.irreversible'),
   ...mcp('computer', ['find_files', 'reveal_file'], 'files.read'),

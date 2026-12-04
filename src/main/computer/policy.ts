@@ -100,6 +100,8 @@ export interface PolicyDeps {
   readonly count: () => boolean
   /** Takes the computer for this reply; the refusal to give the model if another chat has it. */
   readonly claim: () => string | null
+  /** Show me, try it first (beta): true while Tomo does the task once itself, which teach mode allows. */
+  readonly scouting?: () => boolean
   /** The bot's rules for a call: allow, ask, or block. */
   readonly decide: (name: string, input: Record<string, unknown>) => PolicyDecision
   /** Asks for the OK on the approval card (or Tomo, where the user let it approve for them). */
@@ -112,7 +114,7 @@ const allow = (input: Record<string, unknown>): PermissionResult => ({ behavior:
  * One permission policy for every computer-use call. The bot's rules decide each call (by default:
  * look and search tools run freely, shell commands only if they are read-only, file writes ask, and
  * irreversible steps always ask); mouse and keyboard tools are refused in Show-me mode whatever the
- * rules say. Null for calls that belong to another tool set.
+ * rules say, except while Tomo scouts the task first (the beta setting), when the rules decide them. Null for calls that belong to another tool set.
  */
 export const makePolicy =
   (d: PolicyDeps) =>
@@ -127,7 +129,7 @@ export const makePolicy =
     if (d.control.stopped()) return { behavior: 'deny', message: STOPPED_TEXT, interrupt: true }
     // MCP tool calls are counted when they run; built-ins only pass through here.
     if (!name.startsWith('mcp__') && !d.count()) return { behavior: 'deny', message: STOPPED_TEXT, interrupt: true }
-    if (ACT_TOOLS.has(name) && d.mode() === 'teach')
+    if (ACT_TOOLS.has(name) && d.mode() === 'teach' && !d.scouting?.())
       return { behavior: 'deny', message: "The user wants to learn this (teach mode): don't act for them. Guide them with teach_step instead." }
     if (rule.verdict === 'allow' || name === ASK_APPROVAL) return allow(input)
     return Effect.runPromise(d.ask(d.owner, rule.title, rule.detail, rule.rule ?? undefined), { signal })

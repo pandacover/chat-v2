@@ -15,7 +15,8 @@ export const DEFAULT_SETTINGS: Settings = {
   artifactsEnabled: true,
   titleModel: SMALL_MODEL,
   memoryModel: SMALL_MODEL,
-  alwaysOnTop: false
+  alwaysOnTop: false,
+  computerScout: false
 }
 
 /** Every effort, lowest first. */
@@ -45,7 +46,8 @@ export const normalizeSettings = (raw: unknown): Settings => {
     artifactsEnabled: bool('artifactsEnabled', DEFAULT_SETTINGS.artifactsEnabled),
     titleModel: optionalModel('titleModel'),
     memoryModel: optionalModel('memoryModel'),
-    alwaysOnTop: bool('alwaysOnTop', DEFAULT_SETTINGS.alwaysOnTop)
+    alwaysOnTop: bool('alwaysOnTop', DEFAULT_SETTINGS.alwaysOnTop),
+    computerScout: bool('computerScout', DEFAULT_SETTINGS.computerScout)
   }
 }
 

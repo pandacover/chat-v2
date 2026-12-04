@@ -291,7 +291,7 @@ export class Chat extends Context.Service<
       // Tool sets other services add (the team tools, services/Team.ts).
       const providers: Array<(session: Session, bot: Bot) => ToolModuleFactory[]> = []
       /** The tool sets a reply in `session` gets from `bot`, built afresh for each reply, each call under the bot's rules. */
-      const toolSets = (session: Session, bot: Bot, withMemory: boolean): ToolModuleFactory[] => {
+      const toolSets = (session: Session, bot: Bot, withMemory: boolean, scout = false): ToolModuleFactory[] => {
         const gate = gateFor(bot)
         return [
           ...providers.flatMap((p) => p(session, bot)),
@@ -304,7 +304,8 @@ export class Chat extends Context.Service<
                     mode: () => computerReplies.get(ctx.messageId) ?? 'do',
                     setMode: (mode) => void switchMode(ctx.sessionId, ctx.messageId, mode),
                     stop: () => void Effect.runFork(stop(ctx.messageId)),
-                    decide: gate.decide
+                    decide: gate.decide,
+                    scout
                   })
               ]
             : []),
@@ -628,7 +629,7 @@ export class Chat extends Context.Service<
                   profile: [profileBlock(facts), playbookBlock(playbook)].filter(Boolean).join('\n\n'),
                   prompt,
                   session: { id: sessionId, resume: plan.resume, baseCost: plan.baseCost },
-                  modules: toolSets(session, bot, !!settings.memoryModel),
+                  modules: toolSets(session, bot, !!settings.memoryModel, settings.computerScout),
                   auth,
                   watch: (control) =>
                     makeWatch(

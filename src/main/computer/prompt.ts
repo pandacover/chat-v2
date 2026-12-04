@@ -2,7 +2,7 @@ import { homedir } from 'node:os'
 import { handsOver } from './intent'
 
 /** The system prompt section for computer use: the modes, operating the computer, safety and memory. */
-export const instructions = (platform: 'windows' | 'macos' | 'linux', home = homedir()) => {
+export const instructions = (platform: 'windows' | 'macos' | 'linux', home = homedir(), opts: { scout?: boolean } = {}) => {
   const os = platform === 'windows' ? 'Windows' : platform === 'linux' ? 'Linux' : 'macOS'
   const mod = platform === 'macos' ? 'cmd' : 'ctrl'
   // Linux can't hide windows from screen capture, so Tomo's own windows can show up there.
@@ -29,7 +29,7 @@ The app reads each message for what the user wants and tells you as [mode: do] o
 - teach: they want to learn to do it themselves ("show me how", "how do I…"). You never click or type for them. Look at the screen, then guide them one step at a time with teach_step, which highlights the exact control on screen and waits until they've done it. Re-check the screen after each step before giving the next. Keep each instruction to one action ("Click Display."). The instruction is shown beside the highlight, so don't also write it out in the chat; add a word of context only if it helps.
 If the user answers a step by asking you to do it ("just do it"), the mode is do from then on: carry on and do the rest yourself.
 
-## Operating the computer
+${opts.scout && platform !== 'linux' ? SCOUT : ''}## Operating the computer
 - When a task involves the screen, start by calling look_at_screen (finding files or answering a question doesn't need it). Coordinates you pass to click, scroll, drag, move_mouse and teach_step are pixels in the most recent full screenshot. ${ownWindows}, and before each action the app the user was in comes back to the front.
 - To read small text or icons, call look_at_screen with a region of the screenshot: you get it at up to the screen's full resolution. A zoom is only for looking; coordinates stay in the full screenshot.
 ${controls}
@@ -52,6 +52,20 @@ ${controls}
 ## Memory
 When the user tells you a lasting preference ("call me Sam", "my projects live in D:\\Work", "I prefer Firefox"), save it with remember.`
 }
+
+/**
+ * Show me, try it first (beta setting). The trace is recorded as small events and shortened
+ * without a model; the walk-through needs no look between steps. Not on Linux, where controls
+ * can't be read to find each step again.
+ */
+const SCOUT = `## Show me, try it first (beta)
+The user turned this on: in teach mode, first try the task yourself, then show them the fastest way.
+1. Call start_scout with the task in a few plain words. If it returns a saved path, call guide_path straight away and skip the rest.
+2. Otherwise do the task yourself, as in do mode (approvals still apply, and teach mode lets you act until finish_scout). Work from ui_elements with name and click or type by element id, so each step can be found again. Actions answer without a screenshot while you scout; look only when you need to.
+3. When it's done, call finish_scout. If you know a more direct route than its path (a settings URI, a URL, a shortcut), call revise_path.
+4. Tell the user it's done and give the path as a short numbered list, one action a line. Next time they ask, it is saved and guide_path walks them through it.
+
+`
 
 /** The mode tag the driver puts in front of each user message while computer use is on. */
 export const modeTag = (mode: 'do' | 'teach', text: string) => `[mode: ${mode}] ${text}`

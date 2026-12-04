@@ -6,6 +6,7 @@ import type { Step } from '@shared/steps'
 import { ControlError, type Control, centre, whenAborted } from './control'
 import type { Interaction, Owner } from './interaction'
 import type { FocusedControl, ScreenRect, Screenshot, UiElement, WindowInfo } from './platform/types'
+import { findTarget, pathText, toPath, type FastPath, type PathCache, type PathStep, type Recorder, type TraceEvent, type TraceTarget } from './fastpath'
 
 type CallToolResult = Awaited<ReturnType<Parameters<typeof tool>[3]>>
 
@@ -35,10 +36,15 @@ export interface ToolDeps {
   readonly settleMs?: number
   /** Takes the computer for this reply; the refusal to give the model if another chat has it. */
   readonly claim: () => string | null
+  /**
+   * Show me, try it first (beta setting): Show-me does the task once itself, recording each action,
+   * then walks the user through the shortened path. Absent when the setting is off.
+   */
+  readonly scout?: { readonly recorder: Recorder; readonly cache: PathCache }
 }
 
 export const SERVER = 'computer'
-const SAFE = ['look_at_screen', 'ui_elements', 'list_windows', 'find_files', 'reveal_file', 'wait', 'teach_step', 'clear_highlight', 'ask_approval', 'remember'] as const
+const SAFE = ['look_at_screen', 'ui_elements', 'list_windows', 'find_files', 'reveal_file', 'wait', 'teach_step', 'clear_highlight', 'ask_approval', 'remember', 'start_scout', 'finish_scout', 'revise_path', 'guide_path'] as const
 const ACT = ['click', 'type_text', 'press_keys', 'scroll', 'drag', 'move_mouse', 'open', 'focus_window'] as const
 
 export const SAFE_TOOLS = new Set<string>(SAFE.map((n) => `mcp__${SERVER}__${n}`))
@@ -133,6 +139,9 @@ export const MODE_SWITCHED: Record<Mode, string> = {
   teach: "The user switched to show-me mode: from now on, don't act for them; guide them with teach_step."
 }
 
+/** A walk-through step whose control isn't there yet looks again after this long (a page loading), twice. */
+export const WALK_RETRY_MS = 700
+
 /** How often a waiting Show-me step re-reads where its control is. */
 export const FOLLOW_MS = 1000
 /** A control that moved or resized by more than this (input pixels) moves the spotlight. */
@@ -143,12 +152,44 @@ const movedRect = (a: ScreenRect, b: ScreenRect) =>
 
 /** The computer tools, as definitions (tests call their handlers directly). */
 export const toolDefs = (d: ToolDeps) =>
-  // Where controls can't be read (Linux), ui_elements would only ever fail: don't offer it.
-  allToolDefs(d).filter((t) => d.control.controls || t.name !== 'ui_elements')
+  // Where controls can't be read (Linux), ui_elements would only ever fail: don't offer it, nor
+  // the walk-through, which finds each control again by its name.
+  allToolDefs(d).filter((t) => d.control.controls || (t.name !== 'ui_elements' && t.name !== 'guide_path'))
+
+/** What an action answers while Tomo scouts: the window and focus as text, no screenshot. */
+export const SCOUT_NO_SHOT = 'No screenshot while scouting: find the next control with ui_elements and name, or look_at_screen if you need to see.'
+
+/** The box around a window's controls, for a step with no control of its own (keys, open, typing at the cursor). */
+export const boundsOf = (els: ReadonlyArray<ScreenRect>): ScreenRect | null => {
+  const r = els.filter((e) => e.width > 0 && e.height > 0)
+  if (!r.length) return null
+  const x = Math.min(...r.map((e) => e.x))
+  const y = Math.min(...r.map((e) => e.y))
+  return { x, y, width: Math.max(...r.map((e) => e.x + e.width)) - x, height: Math.max(...r.map((e) => e.y + e.height)) - y }
+}
 
 const allToolDefs = (d: ToolDeps) => {
   /** The mode the model last heard of; a switch since is told with the next tool result. */
   let told = d.mode()
+
+  // Show me, try it first (beta): what is being scouted, and what each recorded action needs.
+  const scouting = () => !!d.scout?.recorder.recording()
+  let scoutTask: { task: string; process?: string } | null = null
+  /** The active window as last seen (a screenshot or a read after an action): where the next action happens. */
+  let seen: WindowInfo | null = null
+  /** Control types by element id, from the last control lists, so a click by id records what it hit. */
+  const kinds = new Map<number, string>()
+  const win = (w: WindowInfo | null | undefined) => (w ? { title: w.title, process: w.process } : null)
+  const targetOf = (id: number | undefined): TraceTarget | undefined => {
+    if (id == null) return undefined
+    const name = d.control.elementName(id)
+    return name ? { name, type: kinds.get(id) ?? '' } : undefined
+  }
+  type Recorded = TraceEvent extends infer E ? (E extends TraceEvent ? Omit<E, 'ok' | 'window' | 'after'> : never) : never
+  const record = (e: Recorded, before: WindowInfo | null, after: WindowInfo | null) => {
+    if (!scouting()) return
+    d.scout!.recorder.push({ ...e, ok: true, window: win(before), after: win(after) } as TraceEvent)
+  }
   const withModeNote = (r: CallToolResult): CallToolResult => {
     const now = d.mode()
     if (now === told) return r
@@ -282,13 +323,28 @@ const allToolDefs = (d: ToolDeps) => {
    * after a short settle, which becomes the frame for coordinates, with the active window (and
    * whether it changed) and, for `focus`, the control that has keyboard focus.
    */
-  const after = (did: string, o: { look?: boolean | undefined; focus?: boolean } = {}): Effect.Effect<CallToolResult> => {
-    if (o.look === false) return Effect.succeed(text(did))
+  const after = (did: string, o: { look?: boolean | undefined; focus?: boolean; record?: Recorded } = {}): Effect.Effect<CallToolResult> => {
+    const scout = scouting()
+    const before = scout ? (seen ?? d.control.lastWindow()) : d.control.lastWindow()
+    // While scouting, actions answer with text unless the model asks to see: the screenshots are most of the tokens.
+    const look = o.look ?? !scout
+    if (!look && !scout) return Effect.succeed(text(did))
+    if (!look)
+      return Effect.gen(function* () {
+        yield* Effect.sleep(d.settleMs ?? SETTLE_MS)
+        const w = yield* d.control.foreground().pipe(Effect.orElseSucceed(() => null))
+        const focus = o.focus ? focusText(yield* d.control.focused()) : ''
+        if (o.record) record(o.record, before, w)
+        if (w) seen = w
+        const changed = w && before && (before.title !== w.title || before.process !== w.process) ? `, changed from "${clip(before.title, 60)}"` : ''
+        return text(`${did}${focus}${w ? ` Active window: "${clip(w.title, 60)}" (${w.process})${changed}.` : ''} ${SCOUT_NO_SHOT}`)
+      })
     return Effect.gen(function* () {
-      const before = d.control.lastWindow()
       yield* Effect.sleep(d.settleMs ?? SETTLE_MS)
       const s = yield* d.control.screenshot().pipe(Effect.catch((e) => Effect.succeed(e)))
       const focus = o.focus ? focusText(yield* d.control.focused()) : ''
+      if (o.record) record(o.record, before, s instanceof ControlError ? null : s.window)
+      if (!(s instanceof ControlError)) seen = s.window
       if (s instanceof ControlError) return text(`${did}${focus} (No screenshot after it: ${s.message} Call look_at_screen.)`)
       return {
         content: [
@@ -324,6 +380,7 @@ const allToolDefs = (d: ToolDeps) => {
             : d.control
                 .screenshot()
                 .pipe(
+                  Effect.tap((s) => Effect.sync(() => void (seen = s.window))),
                   Effect.map((s): CallToolResult => ({ content: [image(s), { type: 'text', text: `${shotText(s, pointerIn(s))} Coordinates you give are pixels in this image.` }] }))
                 ),
           { quiet: true, read: true, live: region ? 'Looking closer' : 'Looking at the screen' }
@@ -353,6 +410,7 @@ const allToolDefs = (d: ToolDeps) => {
             const limit = max ?? UI_DEFAULT
             // Read more than is shown, so the note below can say how many there are.
             const t = yield* d.control.uiTree(Math.max(limit, UI_SCAN), other)
+            for (const e of t.elements) kinds.set(e.id, e.type)
             const { lines, total } = formatElements(t.elements, d.control.rectToImage, { filter: name, max: limit })
             const head = `Window "${t.window.title}" (${t.window.process})${other ? ", which may not be in front: call focus_window before you click in it (centres are where it sits on screen, and other windows may cover it)" : ''}`
             // The host stopped early (time budget or size): what isn't listed may still be there.
@@ -466,7 +524,19 @@ const allToolDefs = (d: ToolDeps) => {
               const p = yield* d.control.toScreen(a.x, a.y)
               yield* d.control.click(p.x, p.y, button, count, mods)
             }
-            return yield* after(did, { look: a.screenshot, focus: true })
+            const target = targetOf(a.element)
+            return yield* after(did, {
+              look: a.screenshot,
+              focus: true,
+              record: {
+                kind: 'click',
+                ...(target ? { target } : {}),
+                ...(a.x != null && a.y != null ? { at: { x: a.x, y: a.y } } : {}),
+                button,
+                count,
+                mods
+              }
+            })
           }),
           { acting: true }
         )
@@ -491,7 +561,11 @@ const allToolDefs = (d: ToolDeps) => {
               p = yield* d.control.toScreen(a.x, a.y)
             }
             yield* d.control.move(p.x, p.y)
-            return yield* after('Moved the pointer.', { look: a.screenshot })
+            const target = targetOf(a.element)
+            return yield* after('Moved the pointer.', {
+              look: a.screenshot,
+              record: { kind: 'hover', ...(target ? { target } : {}), ...(a.x != null && a.y != null ? { at: { x: a.x, y: a.y } } : {}) }
+            })
           }),
           { acting: true }
         ),
@@ -519,7 +593,12 @@ const allToolDefs = (d: ToolDeps) => {
             } else yield* d.control.type(a.text)
             if (a.submit) yield* d.control.keys('enter')
             const did = how === 'set' || how === 'replaced' ? "Replaced the field's text" : 'Typed'
-            return yield* after(a.submit ? `${did} and pressed Enter.` : `${did}.`, { look: a.screenshot, focus: true })
+            const target = targetOf(a.element)
+            return yield* after(a.submit ? `${did} and pressed Enter.` : `${did}.`, {
+              look: a.screenshot,
+              focus: true,
+              record: { kind: 'type', text: a.text, ...(target ? { target } : {}), ...(how === 'set' || how === 'replaced' ? { replace: true } : {}), ...(a.submit ? { submit: true } : {}) }
+            })
           }),
           { acting: true }
         ),
@@ -535,7 +614,7 @@ const allToolDefs = (d: ToolDeps) => {
           'press_keys',
           'Press',
           combo,
-          d.control.keys(combo).pipe(Effect.andThen(after('Pressed.', { look: screenshot, focus: true }))),
+          d.control.keys(combo).pipe(Effect.andThen(after('Pressed.', { look: screenshot, focus: true, record: { kind: 'keys', combo } }))),
           { acting: true }
         ),
       { searchHint: 'keyboard shortcut hotkey press key chord ctrl alt escape' }
@@ -553,7 +632,10 @@ const allToolDefs = (d: ToolDeps) => {
           Effect.gen(function* () {
             const p = yield* d.control.toScreen(a.x, a.y)
             yield* d.control.scroll(p.x, p.y, a.horizontal ? 0 : a.amount, a.horizontal ? a.amount : 0)
-            return yield* after('Scrolled.', { look: a.screenshot })
+            return yield* after('Scrolled.', {
+              look: a.screenshot,
+              record: { kind: 'scroll', amount: a.amount, ...(a.horizontal ? { horizontal: true } : {}), at: { x: a.x, y: a.y } }
+            })
           }),
           { acting: true }
         ),
@@ -573,7 +655,7 @@ const allToolDefs = (d: ToolDeps) => {
             const p1 = yield* d.control.toScreen(a.from_x, a.from_y)
             const p2 = yield* d.control.toScreen(a.to_x, a.to_y)
             yield* d.control.drag(p1.x, p1.y, p2.x, p2.y)
-            return yield* after('Dragged.', { look: a.screenshot })
+            return yield* after('Dragged.', { look: a.screenshot, record: { kind: 'drag', from: { x: a.from_x, y: a.from_y }, to: { x: a.to_x, y: a.to_y } } })
           }),
           { acting: true }
         ),
@@ -585,7 +667,22 @@ const allToolDefs = (d: ToolDeps) => {
       'Open an app by name, a URL, a file or folder path, or a settings URI on the user\'s computer.',
       { target: z.string() },
       ({ target }) =>
-        run('open', 'Open', target, d.control.open(target).pipe(Effect.as(text('Opened. Look at the screen once it has loaded.'))), { acting: true }),
+        run(
+          'open',
+          'Open',
+          target,
+          Effect.gen(function* () {
+            const before = seen ?? d.control.lastWindow()
+            yield* d.control.open(target)
+            if (!scouting()) return text('Opened. Look at the screen once it has loaded.')
+            yield* Effect.sleep(d.settleMs ?? SETTLE_MS)
+            const w = yield* d.control.foreground().pipe(Effect.orElseSucceed(() => null))
+            record({ kind: 'open', target }, before, w)
+            if (w) seen = w
+            return text(`Opened.${w ? ` Active window: "${clip(w.title, 60)}" (${w.process}).` : ''} Wait if it is still loading. ${SCOUT_NO_SHOT}`)
+          }),
+          { acting: true }
+        ),
       { searchHint: 'open launch start app program file folder url settings page' }
     ),
 
@@ -598,7 +695,13 @@ const allToolDefs = (d: ToolDeps) => {
           'focus_window',
           'Switch to',
           title,
-          d.control.focusWindow(title).pipe(Effect.map((w) => text(`Now in "${w.title}" (${w.process}).`))),
+          Effect.gen(function* () {
+            const before = seen ?? d.control.lastWindow()
+            const w = yield* d.control.focusWindow(title)
+            record({ kind: 'focus', title }, before, w)
+            if (scouting()) seen = w
+            return text(`Now in "${w.title}" (${w.process}).`)
+          }),
           { acting: true }
         ),
       { searchHint: 'switch to window bring to front focus activate app' }
@@ -740,8 +843,174 @@ const allToolDefs = (d: ToolDeps) => {
           }).pipe(Effect.as(text('Saved.')))
         ),
       { searchHint: 'remember save preference fact memory about the user' }
-    )
+    ),
+
+    ...(d.scout ? scoutTools(d.scout) : [])
   ]
+
+  /** The path being walked or revised now, and the app it was saved under. */
+  function scoutTools(sc: NonNullable<ToolDeps['scout']>) {
+    let current: FastPath | null = null
+    const save = (p: FastPath) => {
+      current = p
+      if (p.steps.length) sc.cache.put(p, scoutTask?.process)
+    }
+
+    /** Walks the user through the path from step `from`, one spotlight at a time, with no model turn between steps. */
+    const walk = (path: FastPath, setAfter: (s: string) => void): Effect.Effect<CallToolResult, ControlError> =>
+      Effect.gen(function* () {
+        d.setActing(false)
+        const total = path.steps.length
+        for (let i = 0; i < total; i++) {
+          const s: PathStep = path.steps[i]!
+          // A click or hover with no named control (a pixel click) can't be found again.
+          const findable = !!s.target || (s.kind !== 'click' && s.kind !== 'hover')
+          let rect: ScreenRect | null = null
+          for (let tries = 0; findable && tries < 3 && !rect; tries++) {
+            if (tries) yield* Effect.sleep(WALK_RETRY_MS)
+            const t = yield* d.control.uiTree(UI_SCAN).pipe(Effect.orElseSucceed(() => null))
+            if (!t) continue
+            const el = s.target ? findTarget(t.elements, s.target) : null
+            rect = el ? { x: el.x, y: el.y, width: el.width, height: el.height } : s.target ? null : boundsOf(t.elements)
+          }
+          if (!rect) {
+            if (scoutTask) sc.cache.drop(path.task, scoutTask.process)
+            setAfter(`Stopped at step ${i + 1}`)
+            return text(
+              `Walked the user through ${i} of ${total} steps. Step ${i + 1} (${s.instruction}) can't be found on screen now, so the saved path was dropped. Look at the screen and carry on from there with teach_step.`
+            )
+          }
+          yield* Effect.ignore(d.control.restoreFocus())
+          const outcome = yield* d.interaction.teach(d.owner, { rect, instruction: s.instruction, step: i + 1, total })
+          d.control.answered()
+          yield* d.interaction.clearTeach()
+          d.step({ tool: 'computer_teach_step', label: `Step ${i + 1} of ${total}`, detail: s.instruction, ok: outcome.kind !== 'stopped' })
+          switch (outcome.kind) {
+            case 'done':
+            case 'clicked':
+              // The app gets a moment to show the next control before it is looked for.
+              yield* Effect.sleep(d.settleMs ?? SETTLE_MS)
+              continue
+            case 'cant_find':
+              return text(`The user did steps 1 to ${i} and pressed "Can't find it" on step ${i + 1} (${s.instruction}). Look at the screen, then point to it more precisely with teach_step, and carry on with teach_step.`)
+            case 'hand_over':
+              told = 'do'
+              return text(`The user pressed "Do it for me" on step ${i + 1} (${s.instruction}): the mode is do from now on. Do this step and the rest yourself.`)
+            case 'said':
+              return text(`On step ${i + 1} (${s.instruction}) the user said: "${outcome.text}"`)
+            default:
+              return text('The user stopped the lesson.')
+          }
+        }
+        return text(`The user did all ${total} steps. Say it's done in a sentence; look at the screen only if you need to check.`)
+      })
+
+    return [
+      tool(
+        'start_scout',
+        'Show-me mode, beta: call this first, with the task in a few plain words. If a fastest path for it is saved, you get it: call guide_path. If not, recording starts: do the task yourself once (as in do mode), then call finish_scout.',
+        { task: z.string().describe('The task in a few plain words, e.g. "turn on dark mode"') },
+        ({ task }) =>
+          run(
+            'start_scout',
+            'Try it first',
+            task,
+            Effect.gen(function* () {
+              const w = yield* d.control.remember().pipe(Effect.orElseSucceed(() => null))
+              scoutTask = { task, ...(w?.process ? { process: w.process } : {}) }
+              const saved = sc.cache.get(task, w?.process)
+              if (saved) {
+                current = saved
+                return text(`A fastest path for this is saved (${saved.steps.length} steps):\n${pathText(saved)}\nCall guide_path now; there is no need to look at the screen first.`)
+              }
+              seen = w
+              sc.recorder.start()
+              return text(
+                `Recording. Do the task yourself now, as in do mode; approvals still apply. Click and type by element id from ui_elements (with name) wherever you can, so the walk-through can find each control again. While recording, actions answer without a screenshot. Call finish_scout as soon as it's done.`
+              )
+            }),
+            { quiet: true, read: true, live: 'Trying it first' }
+          ),
+        { searchHint: 'show me scout try first record fastest path saved' }
+      ),
+
+      tool(
+        'finish_scout',
+        'Show-me mode, beta: the task is done. Stops recording and gives the fastest path, shortened without a model (wrong turns, retries, idle hovers and scrolling taken out). It is saved for next time.',
+        {},
+        () => {
+          let shown = ''
+          return run(
+            'finish_scout',
+            'Fastest path',
+            '',
+            Effect.sync(() => {
+              const trace = sc.recorder.stop()
+              if (!scoutTask) return text('Call start_scout first.', true)
+              if (!trace.length) return text('Nothing was recorded: do the task with the computer tools after start_scout, then call finish_scout.', true)
+              const path = toPath(scoutTask.task, trace)
+              save(path)
+              shown = `${path.steps.length} steps (from ${trace.length} actions)`
+              return text(
+                `Recorded ${trace.length} actions; the fastest path is ${path.steps.length} steps:\n${pathText(path)}\nThe task is done. If you know a more direct route (a settings page URI, a URL, a shortcut) that skips steps, call revise_path. Then tell the user it's done and give the path as a short numbered list. It is saved: next time they ask, guide_path walks them through it.`
+              )
+            }),
+            { detail: () => shown }
+          )
+        },
+        { searchHint: 'finish scout stop recording fastest path' }
+      ),
+
+      tool(
+        'revise_path',
+        'Show-me mode, beta: replace the fastest path with a shorter one you know. Each step is one action; same_as reuses that step of the current path (its control), otherwise the step is an instruction only (a shortcut, opening a page).',
+        {
+          steps: z
+            .array(z.object({ instruction: z.string().describe('One short action, e.g. "Press Win+I"'), same_as: z.number().int().min(1).optional().describe('Step number in the current path') }))
+            .min(1)
+        },
+        ({ steps }) =>
+          run(
+            'revise_path',
+            'Shorter path',
+            `${steps.length} steps`,
+            Effect.sync(() => {
+              const now = current
+              if (!now) return text('There is no path yet: call start_scout, then finish_scout.', true)
+              const bad = steps.find((s) => s.same_as != null && s.same_as > now.steps.length)
+              if (bad) return text(`Step ${bad.same_as} isn't in the path (it has ${now.steps.length}).`, true)
+              const next: PathStep[] = steps.map((s) => {
+                const from = s.same_as != null ? now.steps[s.same_as - 1]! : null
+                return from ? { ...from, instruction: s.instruction } : { instruction: s.instruction, kind: 'keys' }
+              })
+              save({ ...now, steps: next, savedAt: Date.now() })
+              return text(`Saved: ${next.length} steps.`)
+            }),
+            { quiet: true, read: true, live: 'Shortening the path' }
+          ),
+        { searchHint: 'revise shorten fastest path shortcut' }
+      ),
+
+      tool(
+        'guide_path',
+        'Show-me mode, beta: walk the user through the saved fastest path. Each step is spotlit on screen and waits for them, with no look in between; you hear back once they finish, or when a step needs you.',
+        {},
+        () => {
+          let note = ''
+          return run(
+            'guide_path',
+            'Walk through',
+            '',
+            Effect.suspend((): Effect.Effect<CallToolResult, ControlError> =>
+              current ? walk(current, (s) => void (note = s)) : Effect.succeed(text('There is no path yet: call start_scout first.', true))
+            ),
+            { quiet: true, read: true, live: 'Showing you the fastest path', detail: () => note }
+          )
+        },
+        { searchHint: 'guide walk through fastest path spotlight steps show me' }
+      )
+    ]
+  }
 }
 
 export const makeServer = (d: ToolDeps) => createSdkMcpServer({ name: SERVER, version: '0.1.0', tools: toolDefs(d) })

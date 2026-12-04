@@ -14,12 +14,14 @@ import { makePolicy, builtinStep, BUILTIN_TOOLS, type PolicyDecision } from './p
 import type { Activity, OverlayPort } from './port'
 import { instructions } from './prompt'
 import { MAX_TASK_READS, MAX_TASK_TOOLS, SERVER, makeServer, type Mode } from './tools'
+import { makePathCache, makeRecorder, type PathCache } from './fastpath'
 
 export { supported, makePlatform } from './platform'
 export { noOverlay, type Activity, type OverlayAnswer, type OverlayPort } from './port'
 export { builtinStep, isReadOnlyCommand, BUILTIN_TOOLS } from './policy'
 export { modeTag, teachAnswer } from './prompt'
 export { decideMode, handsOver } from './intent'
+export { makePathCache, type PathCache, type PathStore, type FastPath } from './fastpath'
 export { MAX_TASK_READS, MAX_TASK_TOOLS, STOPPED_TEXT, type Mode } from './tools'
 export type { Waiting } from './interaction'
 export type { Platform } from './platform/types'
@@ -34,6 +36,11 @@ export interface ModuleOptions {
   readonly stop?: () => void
   /** The reply's bot's rules for a call (agent/rules.ts); Tomo's defaults if not given. */
   readonly decide?: (name: string, input: Record<string, unknown>) => PolicyDecision
+  /**
+   * Show me, try it first (beta setting): in Show-me mode Tomo does the task once itself, recording
+   * each action, then shows and saves the shortened path, and walks the user through it next time.
+   */
+  readonly scout?: boolean
 }
 
 const defaultDecide = (name: string, input: Record<string, unknown>) => decideAccess(DEFAULT_ACCESS, name, input)
@@ -93,6 +100,8 @@ export interface ComputerUseOptions {
   readonly settleMs?: number
   /** How long content protection gets to reach the screen before a screenshot is taken (tests shorten it). */
   readonly protectMs?: number
+  /** Where Show-me's fastest paths are saved (a file in the app's folder); kept in memory if not given. */
+  readonly paths?: PathCache
 }
 
 /**
@@ -168,6 +177,7 @@ const make = (o: ComputerUseOptions): ComputerUseApi => {
   }
   const draw = () => overlay.show(acting !== null, spot, activity())
   const control = p ? makeControl(p) : null
+  const pathCache = o.paths ?? makePathCache()
   const interaction = makeInteraction({
     spotlight: (t) => {
       spot = t
@@ -304,6 +314,8 @@ const make = (o: ComputerUseOptions): ComputerUseApi => {
   const module = (ctx: RunContext, opts: ModuleOptions): ToolModule => {
     if (!control || !p) throw new Error('Computer use needs Windows, macOS, or Linux with an X11 display.')
     const owner: Owner = { sessionId: ctx.sessionId, messageId: ctx.messageId }
+    // Not where controls can't be read (Linux): the walk-through finds each step's control by name.
+    const recorder = opts.scout && control.controls ? makeRecorder() : null
     let ended = false
     let acts = 0
     let reads = 0
@@ -374,6 +386,7 @@ const make = (o: ComputerUseOptions): ComputerUseApi => {
     const end = async () => {
       if (ended) return
       ended = true
+      recorder?.stop()
       if (holder === owner) holder = null
       setActing(false)
       await Effect.runPromise(interaction.cancelAll(owner))
@@ -399,7 +412,7 @@ const make = (o: ComputerUseOptions): ComputerUseApi => {
     if (!holder) turn()
     return {
       name: SERVER,
-      instructions: instructions(p.name),
+      instructions: instructions(p.name, undefined, { scout: !!recorder }),
       server: makeServer({
         control,
         interaction,
@@ -412,11 +425,23 @@ const make = (o: ComputerUseOptions): ComputerUseApi => {
         signal: ctx.signal,
         count,
         ...(o.settleMs != null ? { settleMs: o.settleMs } : {}),
-        claim
+        claim,
+        ...(recorder ? { scout: { recorder, cache: pathCache } } : {})
       }),
       builtins: BUILTIN_TOOLS,
       stepFor: builtinStep,
-      canUseTool: makePolicy({ control, interaction, owner, mode: opts.mode, ended: () => ended || ctx.signal.aborted, count, claim, decide: opts.decide ?? defaultDecide, ask: approval }),
+      canUseTool: makePolicy({
+        control,
+        interaction,
+        owner,
+        mode: opts.mode,
+        ended: () => ended || ctx.signal.aborted,
+        count,
+        claim,
+        decide: opts.decide ?? defaultDecide,
+        ask: approval,
+        scouting: () => !!recorder?.recording()
+      }),
       end
     }
   }

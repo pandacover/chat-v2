@@ -518,6 +518,19 @@
               {@render toggle(form.artifactsEnabled, 'Interactive artifacts', () => (form.artifactsEnabled = !form.artifactsEnabled))}
             </div>
           </div>
+
+          <div class="mx-0.5 mt-[22px] mb-2.5 flex items-baseline">
+            <span class="mono-label">Beta</span>
+          </div>
+          <div class="group-card">
+            <div class="srow">
+              <div class="l">
+                <b>Show me: try it first</b>
+                <span>In Show-me, Tomo does the task once itself and records each step, then shows you the fastest path. It's saved, so next time Tomo walks you through it step by step without looking at the screen. Windows and macOS.</span>
+              </div>
+              {@render toggle(form.computerScout, 'Show me: try it first', () => (form.computerScout = !form.computerScout))}
+            </div>
+          </div>
         </section>
       {/if}
 

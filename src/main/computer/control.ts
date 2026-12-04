@@ -245,6 +245,8 @@ export const makeControl = (p: Platform) => {
     reveal: (path: string): Ctl<void> => lift(() => p.reveal(path)),
     /** If a Tomo window has focus, hand it back to the app the user was in. */
     restoreFocus: (): Ctl<WindowInfo> => lift(() => p.restoreFocus()),
+    /** The active window, read without moving focus (cheaper than a screenshot). */
+    foreground: (): Ctl<WindowInfo> => lift(() => p.foreground()),
     /** Forget where we left the cursor (a new user turn, or the user just acted). */
     resetTakeover: () => {
       leftAt = null

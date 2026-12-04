@@ -425,6 +425,11 @@ export interface Settings {
   memoryModel: string
   /** Keeps the window above other apps on the same desktop. */
   alwaysOnTop: boolean
+  /**
+   * Beta. Show me, try it first: in Show-me mode Tomo does the task once itself, recording each
+   * step, then shows the fastest path and saves it to walk the user through next time.
+   */
+  computerScout: boolean
 }
 
 /** Who is signed in with ChatGPT. */
