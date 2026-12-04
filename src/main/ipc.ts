@@ -20,7 +20,7 @@ import { Db, type DbApi } from './services/Db'
 import { isSensitive } from './memory'
 import { ElevenLabs } from './services/ElevenLabs'
 import { Jobs } from './services/Jobs'
-import { SettingsStore } from './services/SettingsStore'
+import { EFFORTS, SettingsStore } from './services/SettingsStore'
 import { ChatGpt } from './services/ChatGpt'
 import { McpStore } from './services/McpStore'
 import { testServer } from './services/McpTools'
@@ -31,8 +31,6 @@ import { Team } from './services/Team'
 import { Scheduler } from './services/Scheduler'
 
 export type MainServices = Db | ChatGpt | Chat | Jobs | Team | Scheduler | Attachments | SettingsStore | McpStore | Agent | ElevenLabs | Browser | ComputerUse | Usage | Reconciler
-
-const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const
 
 /** A change to a bot from Settings: blank instructions or an unknown model or effort are refused rather than saved. */
 const botPatch = (v: unknown): BotPatch => {

@@ -54,8 +54,6 @@ export class Scheduler extends Context.Service<
     readonly list: (filter?: { jobId?: string | null; all?: boolean }) => Effect.Effect<Schedule[], DbError>
     /** Cancels a schedule; null when there is none by that id. */
     readonly cancel: (id: string, reason?: string) => Effect.Effect<Schedule | null, DbError>
-    /** Cancels a job's active schedules (the job was finished); returns how many. */
-    readonly cancelForJob: (jobId: string, reason: string) => Effect.Effect<number, DbError>
   }
 >()('chat-v2/Scheduler') {
   static readonly layerWith = (options: SchedulerOptions = {}) =>
@@ -281,15 +279,6 @@ export class Scheduler extends Context.Service<
               changed()
               arm()
               return ended
-            }),
-          cancelForJob: (jobId, reason) =>
-            Effect.gen(function* () {
-              const n = yield* db.use((d) => d.cancelJobSchedules(jobId, reason, now()))
-              if (n > 0) {
-                changed()
-                arm()
-              }
-              return n
             })
         })
       })

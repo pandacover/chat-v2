@@ -184,5 +184,3 @@ export const updateMachine = (port: UpdaterPort, opts: UpdateMachineOptions) => 
     }
   }
 }
-
-export type UpdateMachine = ReturnType<typeof updateMachine>

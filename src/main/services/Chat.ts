@@ -28,7 +28,7 @@ import { ComputerUse, type Mode, decideMode, effortFor, handsOver, modeTag, teac
 import { Attachments } from './Attachments'
 import { Browser } from './Browser'
 import { Db } from './Db'
-import { SettingsStore } from './SettingsStore'
+import { EFFORTS, SettingsStore } from './SettingsStore'
 import { limitName, type LimitSignal } from '@shared/usage'
 import { shouldPause } from '../usage/decide'
 import { Usage as AccountUsage } from '../usage/Usage'
@@ -68,9 +68,8 @@ export const cleanTitle = (reply: string): string | null => {
 const chatModel = (session: Session, settings: Settings | null, botModel: string | null) =>
   isOpenAIModel(session.model) ? session.model : isOpenAIModel(botModel) ? botModel : (settings?.defaultModel ?? null)
 
-const EFFORT_ORDER: readonly Effort[] = ['low', 'medium', 'high', 'xhigh', 'max']
 /** The lower of two efforts. */
-export const lowerEffort = (a: Effort, b: Effort): Effort => (EFFORT_ORDER.indexOf(a) <= EFFORT_ORDER.indexOf(b) ? a : b)
+export const lowerEffort = (a: Effort, b: Effort): Effort => (EFFORTS.indexOf(a) <= EFFORTS.indexOf(b) ? a : b)
 
 /** Added to the system prompt when a bot has both the browser and computer use on. */
 export const BROWSER_AND_COMPUTER_NOTE =

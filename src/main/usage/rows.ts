@@ -1,14 +1,8 @@
 // The usage tables of chat.db (see the migration in services/Db.ts): reply runs, window readings,
 // and paused replies. Spread into the Db API.
-import type { SQLInputValue } from 'node:sqlite'
+import type { Sql } from '../services/sql'
 import type { UsagePause } from '@shared/usage'
 import type { Run, Sample } from './share'
-
-interface Queries {
-  all: <T>(sql: string, ...params: SQLInputValue[]) => T[]
-  one: <T>(sql: string, ...params: SQLInputValue[]) => T | undefined
-  run: (sql: string, ...params: SQLInputValue[]) => unknown
-}
 
 export interface NewRun {
   sessionId: string
@@ -30,7 +24,7 @@ const toPause = (r: PauseRow): UsagePause => ({
   createdAt: r.created_at
 })
 
-export const usageRows = ({ all, one, run }: Queries) => ({
+export const usageRows = ({ all, one, run }: Pick<Sql, 'all' | 'one' | 'run'>) => ({
   addUsageRun: (r: NewRun) => {
     run(
       'insert into usage_runs (session_id, message_id, auth, model, started_at, ended_at, cost) values (?, ?, ?, ?, ?, ?, ?)',
@@ -90,5 +84,5 @@ export const usageRows = ({ all, one, run }: Queries) => ({
   usagePauses: (): UsagePause[] => all<PauseRow>('select * from usage_pauses order by resume_at').map(toPause),
   /** Removes a pause; true when there was one. */
   deleteUsagePause: (messageId: string): boolean =>
-    Number((run('delete from usage_pauses where message_id = ?', messageId) as { changes: number | bigint }).changes) > 0
+    Number(run('delete from usage_pauses where message_id = ?', messageId).changes) > 0
 })

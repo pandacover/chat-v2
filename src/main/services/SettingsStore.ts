@@ -18,7 +18,8 @@ export const DEFAULT_SETTINGS: Settings = {
   alwaysOnTop: false
 }
 
-const EFFORTS: readonly Effort[] = ['low', 'medium', 'high', 'xhigh', 'max']
+/** Every effort, lowest first. */
+export const EFFORTS: readonly Effort[] = ['low', 'medium', 'high', 'xhigh', 'max']
 
 /**
  * Merges whatever is in config.json over the defaults. Values of the wrong type fall back to the

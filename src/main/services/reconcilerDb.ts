@@ -2,10 +2,10 @@
 // jobs it has read (and as of when, so a job reopened and finished again is read again). Also what a
 // run reads: the jobs, with their archive summary, notes and the end of their thread. Kept out of
 // Db.ts so that file only gains the migration and one line.
-import type { SQLInputValue } from 'node:sqlite'
 import { summarizeSteps } from '@shared/steps'
 import type { PathNode, ReconcilerRun, Session } from '@shared/types'
 import type { ReconcileJob } from '../reconciler'
+import { type Sql, parseJson } from './sql'
 
 /** Appended to Db's MIGRATIONS: never edit it once released, add a migration instead. */
 export const RECONCILER_MIGRATION = `create table reconciler_runs (
@@ -57,22 +57,12 @@ const toRun = (r: RunRow): ReconcilerRun => ({
   rev: r.rev,
   model: r.model,
   jobs: r.jobs,
-  changes: (() => {
-    try {
-      return JSON.parse(r.changes) as string[]
-    } catch {
-      return []
-    }
-  })(),
+  changes: parseJson<string[]>(r.changes, []),
   dropped: r.dropped,
   detail: r.detail
 })
 
-export interface ReconcilerDbDeps {
-  all: <T>(sql: string, ...params: SQLInputValue[]) => T[]
-  one: <T>(sql: string, ...params: SQLInputValue[]) => T | undefined
-  run: (sql: string, ...params: SQLInputValue[]) => unknown
-  transaction: <A>(f: () => A) => A
+export interface ReconcilerDbDeps extends Sql {
   getSession: (id: string) => Session | undefined
   activePath: (session: Session) => PathNode[]
 }

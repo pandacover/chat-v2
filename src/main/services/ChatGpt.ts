@@ -1,7 +1,7 @@
 // The "Sign in with ChatGPT" account: signing in and out, and access tokens for replies. The
 // tokens, the client id OpenAI issued Tomo and this install's host id are kept in chatgpt.json,
 // encrypted (safeStorage in the app), never logged.
-import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { Context, Effect, Layer } from 'effect'
 import type { ChatGptAccount } from '@shared/types'
 import { ConfigError, errorMessage } from '../errors'
@@ -34,7 +34,7 @@ export const fileStore = (file: string, cipher: SecretCipher) => {
     writeFileSync(`${file}.tmp`, JSON.stringify({ data: cipher.encrypt(JSON.stringify(next)) }) + '\n', { encoding: 'utf8', mode: 0o600 })
     renameSync(`${file}.tmp`, file)
   }
-  const store: CredentialStore & { hostId(): string; clear(): void } = {
+  const store: CredentialStore & { hostId(): string } = {
     load: () => read().credentials,
     save: (c) => {
       const s = read()
@@ -45,10 +45,6 @@ export const fileStore = (file: string, cipher: SecretCipher) => {
       const s = read()
       if (!existsSync(file)) write(s)
       return s.hostId
-    },
-    clear: () => {
-      cache = null
-      rmSync(file, { force: true })
     }
   }
   return store
