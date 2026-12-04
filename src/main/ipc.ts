@@ -221,6 +221,8 @@ const handlers: Record<string, Handler> = {
   'bots:create': (patch) => Team.use((t) => t.createBot(botPatch(patch))),
   'bots:remove': (id) => Team.use((t) => t.removeBot(str(id, 'id'))),
   'bots:setPrimary': (id) => Team.use((t) => t.setPrimary(str(id, 'id'))),
+  // The user takes back the approvals they let Tomo answer everywhere.
+  'bots:stopApproving': () => dbUse((d) => (d.setStandingApprover(null), d.listBots())),
   'bots:presence': () => Team.use((t) => t.presence),
 
   'jobs:list': () => dbUse((d) => d.listJobs()),

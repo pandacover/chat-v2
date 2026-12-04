@@ -208,7 +208,10 @@ export const MIGRATIONS: string[] = [
   alter table attachments add column transcript text;
   alter table jobs add column approves_for_user text;`,
   // Schedules (services/Scheduler.ts): bots' own future work, and a row per run.
-  SCHEDULES_MIGRATION
+  SCHEDULES_MIGRATION,
+  // The user's words letting Tomo approve for them everywhere, on every job and thread, new ones
+  // included (on the primary bot; a job's own words, above, still count for that job).
+  `alter table bots add column approves_for_user text;`
 ]
 
 interface SessionRow {

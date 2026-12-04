@@ -483,12 +483,24 @@ export class Team extends Context.Service<
         setApprover: async (ctx, input) => {
           const { me, place } = deps.who(ctx)
           if (!me.isPrimary || place === 'own') return fail('Only the primary bot approves for the user, from its chat with them or a job’s shared thread.')
-          const job = sync((d) => jobFor(d, ctx, input.thread))
-          if (!job) return fail(input.thread ? `There is no job “${input.thread}”. list_jobs shows them.` : "This conversation isn't on a job: name one with thread.")
+          const job = input.thread || !input.everywhere ? sync((d) => jobFor(d, ctx, input.thread)) : null
+          if (input.thread && !job) return fail(`There is no job “${input.thread}”. list_jobs shows them.`)
+          // Not about one job (or said outside any): it holds everywhere, on new jobs and threads too.
+          const everywhere = !job
           if (input.words === null) {
+            if (everywhere) {
+              sync((d) => d.setStandingApprover(null))
+              broadcaster.send({ type: 'bots' })
+              return { ok: true, text: 'Approvals everywhere go to the user again.', step: { tool: 'team_approver', label: 'Approvals go to you again', ok: true } }
+            }
             if (job.approvesForUser) sync((d) => d.setJobApprover(job.id, null))
             changed(job.threadId)
-            return { ok: true, text: `Approvals on “${job.title}” go to the user again.`, step: { tool: 'team_approver', label: `Approvals on “${job.title}” go to you again`, ok: true } }
+            const standing = sync((d) => d.primaryBot().approvesForUser)
+            return {
+              ok: true,
+              text: `Approvals on “${job.title}” go to the user again.${standing ? ' You still approve for them everywhere else, as they asked: everywhere: true takes that back too.' : ''}`,
+              step: { tool: 'team_approver', label: `Approvals on “${job.title}” go to you again`, ok: true }
+            }
           }
           // Only on the user's own words, from their own recent messages here: never a bot's, never made up.
           const said = sync((d) => {
@@ -501,6 +513,15 @@ export class Team extends Context.Service<
             return fail(
               "Turn this on only when the user has told you, in their own words, that you may approve things for them. Copy those words exactly into user_words (a few words at least). If they haven't said so, don't turn it on: they'll approve each request themselves."
             )
+          if (everywhere) {
+            sync((d) => d.setStandingApprover(words))
+            broadcaster.send({ type: 'bots' })
+            return {
+              ok: true,
+              text: "You now approve for the user everywhere: the approvals their bots ask for, on every job and thread (new ones too), come to you first. You'll approve what their words and the task cover; the rest, and anything irreversible, still goes to them. They can take it back at any time, by telling you or from a thread's bar.",
+              step: { tool: 'team_approver', label: `${me.name} approves for you everywhere`, ok: true, detail: words.slice(0, 120) }
+            }
+          }
           sync((d) => d.setJobApprover(job.id, words))
           changed(job.threadId)
           return {

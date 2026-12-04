@@ -209,6 +209,11 @@ export interface Bot {
   rules: Rules
   playbook: string | null
   isPrimary: boolean
+  /**
+   * Primary only: the user's words letting it approve for them everywhere, on every job and thread,
+   * new ones included. Null when it doesn't (a job can still have its own, Job.approvesForUser).
+   */
+  approvesForUser: string | null
   createdAt: number
   updatedAt: number
 }
@@ -553,6 +558,8 @@ export interface Api {
     remove(id: string): Promise<Bot[]>
     /** Makes a bot the primary, the one that hears everything said without picking a job. */
     setPrimary(id: string): Promise<Bot[]>
+    /** Approvals everywhere go to the user again: the primary stops answering them for the user. */
+    stopApproving(): Promise<Bot[]>
     presence(): Promise<Record<string, Presence>>
   }
   jobs: {

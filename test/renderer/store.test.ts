@@ -65,6 +65,7 @@ interface Store {
   pin(id: string, on: boolean): Promise<void>
   setJobStatus(id: string, status: Job['status']): Promise<void>
   stopApproving(id: string): Promise<void>
+  stopApprovingEverywhere(): Promise<void>
   approve(id: string, approved: boolean): Promise<void>
   setPinned(on: boolean): Promise<void>
   removeJob(id: string): Promise<void>
@@ -168,6 +169,7 @@ const bot = (over: Partial<Bot> = {}): Bot => ({
   rules: {} as Bot['rules'],
   playbook: null,
   isPrimary: true,
+  approvesForUser: null,
   createdAt: 0,
   updatedAt: 0,
   ...over
@@ -273,6 +275,17 @@ describe('pinning, finishing and approvals', () => {
     call.reject(new Error('no'))
     await done
     expect(app.jobs.find((j) => j.id === 'job-a')!.approvesForUser).toBe('approve git pushes')
+  })
+
+  test('"Ask me instead" on the standing approval hides it at once, and it is back if the call fails', async () => {
+    app.bots[0]!.approvesForUser = 'approve things for me'
+    const call = deferred()
+    handlers.set('bots.stopApproving', () => call.promise)
+    const done = app.stopApprovingEverywhere()
+    expect(app.primaryBot!.approvesForUser).toBeNull()
+    call.reject(new Error('no'))
+    await done
+    expect(app.primaryBot!.approvesForUser).toBe('approve things for me')
   })
 
   test('answering a computer approval hides its card at once; a failed answer brings it back', async () => {

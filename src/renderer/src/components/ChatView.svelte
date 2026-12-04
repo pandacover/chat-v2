@@ -305,7 +305,7 @@
   class:voice={stage}
 >
   {#if (app.team || (app.jobDetail?.schedules.length ?? 0) > 0) && !app.isPrimary && view}<JobBar />{/if}
-  {#if !app.isPrimary && view?.session.jobId}<ApproverStrip jobId={view.session.jobId} />{/if}
+  {#if !app.isPrimary && view}<ApproverStrip jobId={view.session.jobId} />{/if}
 
   {#if empty}
     <div class="min-h-0 flex-1"></div>

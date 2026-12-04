@@ -790,6 +790,27 @@ class AppState {
     )
   }
 
+  /** Approvals everywhere go to the user again: Tomo stops answering them on every job and thread. */
+  async stopApprovingEverywhere() {
+    const primary = this.primaryBot
+    if (!primary) return
+    await this.optimistic(
+      `bot-approver`,
+      () => {
+        const at = this.bots.findIndex((b) => b.id === primary.id)
+        const was = this.bots[at]?.approvesForUser ?? null
+        if (at >= 0) this.bots[at]!.approvesForUser = null
+        return () => {
+          const now = this.bots.findIndex((b) => b.id === primary.id)
+          if (now >= 0) this.bots[now]!.approvesForUser = was
+        }
+      },
+      () => api.bots.stopApproving(),
+      (list) => (this.bots = list),
+      () => void this.loadBots()
+    )
+  }
+
   /** Shows a new title on a thread and its job (the sidebar, the open chat), and returns what puts the old one back. */
   private retitle(sessionId: string | null, jobId: string | null, title: string) {
     const session = sessionId ? this.sessions.find((s) => s.id === sessionId) : undefined

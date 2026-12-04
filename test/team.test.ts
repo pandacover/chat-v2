@@ -528,6 +528,56 @@ approve {"thread":"${job.id}","user_words":"approve stuff for me on that job"}`)
     await t.runtime.dispose()
   })
 
+  test('told to approve for them in general, Tomo approves on every new job too, until they take it back', async () => {
+    const t = setup()
+    const scout = await t.addBot({ name: 'Scout', modules: [] })
+    await t.addBot({ name: 'Builder', modules: ['computer'] })
+    const waiting = () => t.run(ComputerUse.use((c) => Effect.sync(c.waiting)))
+    const primary = () => t.d((x) => x.primaryBot())
+
+    // Said in Tomo's own chat, on no job: it holds everywhere.
+    await t.send(`Approve things for me from now on
+approve {"everywhere":true,"user_words":"approve things for me from now on"}`)
+    await t.until(async () => (await primary()).approvesForUser !== null, 'the grant')
+    expect((await primary()).approvesForUser).toBe('approve things for me from now on')
+    expect(await t.d((x) => x.listJobs())).toHaveLength(0)
+
+    // Two new jobs, each asking Builder for more than Scout may do: no card on either.
+    for (const task of ['ask Builder | Write the notes file', 'ask Builder | Write the plan file']) {
+      await t.send(`start Scout | ${task}`)
+      await t.until(async () => (await t.posts(task)).some((p) => p.post?.kind === 'report'), `the report on “${task}”`)
+      expect(await waiting()).toBeNull()
+      const job = (await t.d((x) => x.listJobs())).find((j) => j.title === task)!
+      expect(job.approvesForUser).toBeNull()
+      const scoutThread = (await t.d((x) => x.workerThread(job.id, scout.id)))!
+      const said = (await t.d((x) => x.activePath(x.getSession(scoutThread.id)!).map((n) => n.message.content))).join(' ')
+      expect(said).toContain('Tomo approved for you')
+    }
+    await t.until(t.idle, 'replies')
+
+    // Taken back: the next new job asks the user again.
+    await t.send('Ask me again\napprove {"everywhere":true,"on":false}')
+    await t.until(async () => (await primary()).approvesForUser === null, 'taken back')
+    await t.send('start Scout | ask Builder | Write the last file')
+    await t.until(async () => (await waiting())?.kind === 'approval', 'the card')
+    const card = (await waiting())!
+    await t.run(ComputerUse.use((c) => c.approve(card.id, true)))
+    await t.until(t.idle, 'replies')
+    await t.runtime.dispose()
+  })
+
+  test('only the primary keeps the standing approval: words said to one primary do not pass to the next', async () => {
+    const t = setup()
+    const scout = await t.addBot({ name: 'Scout', modules: [] })
+    await t.d((x) => x.setStandingApprover('approve things for me'))
+    expect((await t.d((x) => x.primaryBot())).approvesForUser).toBe('approve things for me')
+    expect((await t.d((x) => x.getBot(scout.id)))!.approvesForUser).toBeNull()
+    await t.d((x) => x.setPrimary(scout.id))
+    expect((await t.d((x) => x.primaryBot())).approvesForUser).toBeNull()
+    expect((await t.d((x) => x.listBots())).every((b) => b.approvesForUser === null)).toBe(true)
+    await t.runtime.dispose()
+  })
+
   test('denied, the request never reaches the other worker', async () => {
     const t = setup()
     await t.addBot({ name: 'Scout', modules: [] })

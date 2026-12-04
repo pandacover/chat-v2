@@ -29,6 +29,7 @@ const api: Api = {
     create: (patch) => call('bots:create', patch),
     remove: (id) => call('bots:remove', id),
     setPrimary: (id) => call('bots:setPrimary', id),
+    stopApproving: () => call('bots:stopApproving'),
     presence: () => call('bots:presence')
   },
   jobs: {

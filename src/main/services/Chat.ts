@@ -1003,11 +1003,15 @@ export class Chat extends Context.Service<
           db
             .use((d) => {
               const session = d.getSession(request.owner.sessionId)
-              const job = session?.jobId ? d.getJob(session.jobId) : undefined
-              if (!session || !job?.approvesForUser) return null
+              if (!session) return null
+              const job = session.jobId ? d.getJob(session.jobId) : undefined
+              const primary = d.primaryBot()
+              // The job's own words first, else what the user let it approve everywhere (new jobs and threads too).
+              const words = job?.approvesForUser ?? primary.approvesForUser
+              if (!words) return null
               const reply = d.getMessage(request.owner.messageId)
               const task = reply?.parentId ? (d.lineage(reply.parentId).findLast((m) => m.role === 'user')?.content ?? '') : ''
-              return { job, words: job.approvesForUser, primary: d.primaryBot(), bot: d.botOf(session.id), task }
+              return { job: job ?? { title: session.title, summary: null }, words, primary, bot: d.botOf(session.id), task }
             })
             .pipe(Effect.orElseSucceed(() => null))
         )

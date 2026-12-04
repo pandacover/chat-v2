@@ -360,7 +360,7 @@ describe('step lines', () => {
 
 describe('the primary', () => {
   const bot = (id: string, name: string, isPrimary = false): Bot =>
-    ({ id, name, avatar: null, instructions: `${name} does things`, model: null, effort: null, modules: [], rules: {}, playbook: null, isPrimary, createdAt: 0, updatedAt: 0 }) as Bot
+    ({ id, name, avatar: null, instructions: `${name} does things`, model: null, effort: null, modules: [], rules: {}, playbook: null, isPrimary, approvesForUser: null, createdAt: 0, updatedAt: 0 }) as Bot
   test('is told which bots have which servers, and that its own work in a job', () => {
     const tomo = bot('p', 'Tomo', true)
     const ada = bot('a', 'Ada')

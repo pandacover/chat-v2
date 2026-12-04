@@ -132,6 +132,7 @@ interface BotRow {
   rules: string
   playbook: string | null
   is_primary: number
+  approves_for_user?: string | null
   created_at: number
   updated_at: number
 }
@@ -161,6 +162,7 @@ const toBot = (r: BotRow): Bot => ({
   rules: cleanRules(parseJson<unknown>(r.rules, {})),
   playbook: r.playbook,
   isPrimary: r.is_primary === 1,
+  approvesForUser: r.is_primary === 1 ? (r.approves_for_user ?? null) : null,
   createdAt: r.created_at,
   updatedAt: r.updated_at
 })
@@ -529,7 +531,8 @@ export const makeJobsDb = ({ all, one, run, transaction, unreferenced, getSessio
       transaction(() => {
         const old = primaryBot()
         if (old.id === id || !getBot(id)) return
-        run('update bots set is_primary = 0, updated_at = ? where id = ?', Date.now(), old.id)
+        // Words letting a primary approve for the user were said to that bot: they don't pass to another.
+        run('update bots set is_primary = 0, approves_for_user = null, updated_at = ? where id = ?', Date.now(), old.id)
         run('update bots set is_primary = 1, updated_at = ? where id = ?', Date.now(), id)
         run(`update sessions set bot_id = ? where kind = 'primary' or (kind = 'shared' and bot_id = ?)`, id, old.id)
       }),
@@ -656,6 +659,10 @@ export const makeJobsDb = ({ all, one, run, transaction, unreferenced, getSessio
     /** Lets Tomo approve for the user on a job (their words), or hands approvals back to them (null). */
     setJobApprover: (id: string, words: string | null) => {
       run('update jobs set approves_for_user = ? where id = ?', words, id)
+    },
+    /** Lets Tomo approve for the user everywhere, new jobs and threads included (their words), or stops it (null). */
+    setStandingApprover: (words: string | null) => {
+      run('update bots set approves_for_user = case when id = ? then ? else null end', primaryBot().id, words)
     },
     /** Renames a job and its threads. */
     renameJob: (id: string, title: string) =>
