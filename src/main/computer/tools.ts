@@ -45,6 +45,7 @@ export const SAFE_TOOLS = new Set<string>(SAFE.map((n) => `mcp__${SERVER}__${n}`
 export const ACT_TOOLS = new Set<string>(ACT.map((n) => `mcp__${SERVER}__${n}`))
 
 const text = (t: string, isError = false): CallToolResult => ({ content: [{ type: 'text', text: t }], ...(isError ? { isError } : {}) })
+const image = (s: Screenshot) => ({ type: 'image' as const, data: s.data, mimeType: s.mime })
 
 /** What every tool answers once the user has stopped the reply. */
 export const STOPPED_TEXT = "The user stopped this task. Don't continue it and don't reply; wait for their next request."
@@ -292,7 +293,7 @@ const allToolDefs = (d: ToolDeps) => {
       return {
         content: [
           { type: 'text', text: `${did}${focus}` },
-          { type: 'image', data: s.data, mimeType: s.mime },
+          image(s),
           { type: 'text', text: `${shotText(s, pointerIn(s), before)} This is now the frame for coordinates.` }
         ]
       } satisfies CallToolResult
@@ -319,26 +320,12 @@ const allToolDefs = (d: ToolDeps) => {
           'Look at screen',
           '',
           region
-            ? d.control.zoom(region).pipe(
-                Effect.map(
-                  (z): CallToolResult => ({
-                    content: [
-                      { type: 'image', data: z.shot.data, mimeType: z.shot.mime },
-                      { type: 'text', text: zoomText(z) }
-                    ]
-                  })
-                )
-              )
-            : d.control.screenshot().pipe(
-                Effect.map(
-                  (s): CallToolResult => ({
-                    content: [
-                      { type: 'image', data: s.data, mimeType: s.mime },
-                      { type: 'text', text: `${shotText(s, pointerIn(s))} Coordinates you give are pixels in this image.` }
-                    ]
-                  })
-                )
-              ),
+            ? d.control.zoom(region).pipe(Effect.map((z): CallToolResult => ({ content: [image(z.shot), { type: 'text', text: zoomText(z) }] })))
+            : d.control
+                .screenshot()
+                .pipe(
+                  Effect.map((s): CallToolResult => ({ content: [image(s), { type: 'text', text: `${shotText(s, pointerIn(s))} Coordinates you give are pixels in this image.` }] }))
+                ),
           { quiet: true, read: true, live: region ? 'Looking closer' : 'Looking at the screen' }
         ),
       { searchHint: 'screenshot see view screen desktop what is on screen computer zoom closer small text' }

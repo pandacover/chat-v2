@@ -3,25 +3,20 @@
 import { contextBridge, ipcRenderer } from 'electron'
 import type { ComputerOverlayBridge, OverlayPoint, OverlayPointHit, OverlayState } from './computer-overlay'
 
+/** Calls `listener` with each message on `channel`; returns a function that stops listening. */
+const listen = <A>(channel: string, listener: (a: A) => void) => {
+  const on = (_e: unknown, a: A) => listener(a)
+  ipcRenderer.on(channel, on)
+  return () => void ipcRenderer.off(channel, on)
+}
+
 const bridge: ComputerOverlayBridge = {
-  onState: (listener) => {
-    const on = (_e: unknown, state: OverlayState) => listener(state)
-    ipcRenderer.on('computer-overlay:state', on)
-    return () => void ipcRenderer.off('computer-overlay:state', on)
-  },
+  onState: (listener) => listen<OverlayState>('computer-overlay:state', listener),
   hits: (rects) => ipcRenderer.send('computer-overlay:hits', rects),
   press: (what: string, id?: string) => ipcRenderer.send('computer-overlay:press', what, id),
-  onPoint: (listener) => {
-    const on = (_e: unknown, point: OverlayPoint | null) => listener(point)
-    ipcRenderer.on('computer-overlay:point', on)
-    return () => void ipcRenderer.off('computer-overlay:point', on)
-  },
+  onPoint: (listener) => listen<OverlayPoint | null>('computer-overlay:point', listener),
   pointHover: (at) => ipcRenderer.send('computer-overlay:point-hover', at),
-  onPointHit: (listener) => {
-    const on = (_e: unknown, hit: OverlayPointHit) => listener(hit)
-    ipcRenderer.on('computer-overlay:point-hit', on)
-    return () => void ipcRenderer.off('computer-overlay:point-hit', on)
-  },
+  onPointHit: (listener) => listen<OverlayPointHit>('computer-overlay:point-hit', listener),
   pointDragging: (on) => ipcRenderer.send('computer-overlay:point-dragging', on),
   pointDone: (mark) => ipcRenderer.send('computer-overlay:point-done', mark),
   pointCancel: () => ipcRenderer.send('computer-overlay:point-cancel')

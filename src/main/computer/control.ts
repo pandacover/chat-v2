@@ -130,11 +130,7 @@ export const makeControl = (p: Platform) => {
     /** A full screenshot; it becomes the frame pixel coordinates are read in. */
     screenshot: (): Ctl<Screenshot> =>
       lift(() => p.screenshot(SHOT_WIDTH)).pipe(
-        Effect.tap((s) =>
-          Effect.sync(() => {
-            shot = { imageWidth: s.imageWidth, imageHeight: s.imageHeight, screen: s.screen, window: s.window }
-          })
-        )
+        Effect.tap((s) => Effect.sync(() => void (shot = { imageWidth: s.imageWidth, imageHeight: s.imageHeight, screen: s.screen, window: s.window })))
       ),
     /** The active window as of the last full screenshot, if there is one. */
     lastWindow: (): WindowInfo | null => shot?.window ?? null,
@@ -244,7 +240,6 @@ export const makeControl = (p: Platform) => {
     elementAt: (x: number, y: number): Ctl<ScreenRect | null> => lift(() => p.elementAt(x, y)),
     windows: (): Ctl<ReadonlyArray<WindowInfo & { minimized?: boolean }>> => lift(() => p.windows()),
     focusWindow: (title: string): Ctl<WindowInfo> => lift(() => p.focusWindow(title)),
-    foreground: (): Ctl<WindowInfo> => lift(() => p.foreground()),
     search: (q: SearchQuery): Ctl<ReadonlyArray<FileHit>> => lift(() => p.search(q)),
     open: (target: string): Ctl<void> => lift(() => p.open(target)),
     reveal: (path: string): Ctl<void> => lift(() => p.reveal(path)),
