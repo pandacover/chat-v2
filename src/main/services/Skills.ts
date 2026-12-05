@@ -62,13 +62,29 @@ export class Skills extends Context.Service<
           if (!session) return undefined
           const path: PathNode[] = session.kind === 'primary' ? d.primaryPath(session.id) : d.activePath(session)
           const at = input.fromMessageId ? path.findIndex((n) => n.message.id === input.fromMessageId) : -1
+          const recorded = path.slice(at + 1)
+          const since = at >= 0 ? path[at]!.message.createdAt : 0
           const names = new Map(d.listBots().map((b) => [b.id, b.name]))
-          const messages = path.slice(at + 1).map((n) => ({
-            role: n.message.role,
-            content: n.message.content,
-            author: n.message.authorBotId ? (names.get(n.message.authorBotId) ?? null) : null
-          }))
-          return { messages, botId: d.botOf(session.id).id, primaryModel: d.primaryBot().model }
+          const line = (m: PathNode['message']) => ({ role: m.role, content: m.content, author: m.authorBotId ? (names.get(m.authorBotId) ?? null) : null })
+          const messages = recorded.map((n) => line(n.message))
+          // Tomo's chat hands work off (start_job): the steps were taken in the jobs' threads, so
+          // what those threads did while recording is read too, each under its job's name.
+          if (session.kind === 'primary') {
+            // The jobs its replies spoke of, and those started while recording (a report may not be in yet).
+            const started = recorded.length > 0 ? d.listJobs().filter((j) => j.createdAt >= since).map((j) => j.id) : []
+            const jobIds = [...new Set([...recorded.map((n) => n.jobId).filter((id): id is string => !!id), ...started])]
+            for (const jobId of jobIds) {
+              const job = d.getJob(jobId)
+              for (const thread of d.jobThreads(jobId)) {
+                const done = d.activePath(thread).filter((n) => n.message.createdAt >= since && /\S/.test(n.message.content))
+                if (done.length === 0) continue
+                messages.push({ role: 'user', content: `(What was done on the job “${job?.title ?? thread.title}”, in ${thread.kind === 'shared' ? 'its shared thread' : `${names.get(thread.botId ?? '') ?? 'a bot'}'s thread`}:)`, author: 'Note' })
+                messages.push(...done.map((n) => line(n.message)))
+              }
+            }
+          }
+          // Recorded with Tomo, the work was its bots': the skill is for every bot unless the user narrows it.
+          return { messages, botId: session.kind === 'primary' ? null : d.botOf(session.id).id, primaryModel: d.primaryBot().model }
         })
         const done = found.messages.filter((m) => /\S/.test(m.content))
         if (done.length === 0) return yield* new InvalidInput({ message: 'Nothing was recorded yet: ask for the task, let it run, then save.' })

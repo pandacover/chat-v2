@@ -350,7 +350,7 @@
           <span class="thinking px-1">Drafting skill…</span>
         {:else}
           <i class="rec-dot" aria-hidden="true"></i>
-          <span class="hidden @[460px]:inline" use:tip={'Recording what is asked and done here. Save it as a skill bots can follow for similar tasks.'}>Recording</span>
+          <span class="hidden @[640px]:inline" use:tip={'Recording what is asked and done here. Save it as a skill bots can follow for similar tasks.'}>Recording</span>
           <button class="recorder-btn" data-recording-save use:tip={'Stop and draft a skill from it'} onclick={() => void app.finishRecording()}>Save as skill</button>
           <button class="recorder-x" aria-label="Stop recording" data-recording-cancel use:tip={'Stop recording, save nothing'} onclick={() => app.cancelRecording()}><Icon name="x" size={12} /></button>
         {/if}
@@ -369,8 +369,8 @@
       <span class="approver" data-approver transition:fade={{ duration: 140 }}>
         <span class="flex min-w-0 items-center gap-1.5" use:tip={approverTip}>
           <Icon name="shieldCheck" size={14} />
-          <span class="hidden truncate @[460px]:inline">{approverName} approves for you</span>
-          <span class="sr-only @[460px]:hidden">{approverName} approves for you</span>
+          <span class="hidden truncate @[640px]:inline">{approverName} approves for you</span>
+          <span class="sr-only @[640px]:hidden">{approverName} approves for you</span>
         </span>
         <button class="approver-x" aria-label="Ask me instead" data-approver-stop use:tip={'Ask me instead'} onclick={stopApproving}><Icon name="x" size={12} /></button>
       </span>

@@ -560,9 +560,11 @@ export class Chat extends Context.Service<
           const jobs =
             (session.jobId || session.kind === 'primary') && partial === null ? yield* db.use((d) => jobsBlock(d.jobOfSession(session.id) ?? null, d.listJobs())) : ''
           if (jobs) prompt.unshift({ type: 'text', text: jobs })
-          // A new task that seems to fit a skill the user recorded: named in its turn, not the system prompt (agent/skills.ts).
-          if (userAsked) {
-            const hint = yield* db.use((d) => skillsHint(matchSkills(d.listSkills(bot.id), userAsked))).pipe(Effect.orElseSucceed(() => ''))
+          // A new task that seems to fit a skill the user recorded: named in its turn, not the system
+          // prompt (agent/skills.ts). Whoever wrote it: a job's thread is handed its task by a bot.
+          const task = asked?.role === 'user' ? asked.content : null
+          if (task) {
+            const hint = yield* db.use((d) => skillsHint(matchSkills(d.listSkills(bot.id), task))).pipe(Effect.orElseSucceed(() => ''))
             if (hint) prompt.unshift({ type: 'text', text: hint })
           }
           // The profile as it was when this chat first asked, so the system prompt stays the same.
