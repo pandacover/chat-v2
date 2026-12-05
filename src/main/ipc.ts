@@ -20,6 +20,8 @@ import { Db, type DbApi } from './services/Db'
 import { isSensitive } from './memory'
 import { ElevenLabs } from './services/ElevenLabs'
 import { Speech } from './services/Speech'
+import { Skills } from './services/Skills'
+import type { SkillDraft } from '@shared/skills'
 import { Jobs } from './services/Jobs'
 import { EFFORTS, SettingsStore } from './services/SettingsStore'
 import { ChatGpt } from './services/ChatGpt'
@@ -31,7 +33,7 @@ import { Reconciler } from './services/Reconciler'
 import { Team } from './services/Team'
 import { Scheduler } from './services/Scheduler'
 
-export type MainServices = Db | ChatGpt | Chat | Jobs | Team | Scheduler | Attachments | SettingsStore | McpStore | Agent | ElevenLabs | Speech | Browser | ComputerUse | Usage | Reconciler
+export type MainServices = Db | ChatGpt | Chat | Jobs | Team | Scheduler | Attachments | SettingsStore | McpStore | Agent | ElevenLabs | Speech | Skills | Browser | ComputerUse | Usage | Reconciler
 
 /** A change to a bot from Settings: blank instructions or an unknown model or effort are refused rather than saved. */
 const botPatch = (v: unknown): BotPatch => {
@@ -242,6 +244,27 @@ const handlers: Record<string, Handler> = {
     return Scheduler.use((s) => s.list({ ...(typeof f.jobId === 'string' ? { jobId: f.jobId } : {}), all: f.all === true }))
   },
   'schedules:cancel': (id) => Scheduler.use((s) => s.cancel(str(id, 'id'))),
+
+  'skills:list': () => Skills.use((s) => s.list),
+  'skills:draft': (input) => {
+    const i = (input && typeof input === 'object' ? input : {}) as Record<string, unknown>
+    return Skills.use((s) =>
+      s.draft({ sessionId: str(i.sessionId, 'sessionId'), fromMessageId: typeof i.fromMessageId === 'string' ? i.fromMessageId : null, note: typeof i.note === 'string' ? i.note : null })
+    )
+  },
+  'skills:save': (draft) => {
+    const d = (draft && typeof draft === 'object' ? draft : {}) as Record<string, unknown>
+    const clean: SkillDraft = {
+      ...(typeof d.id === 'string' ? { id: d.id } : {}),
+      name: str(d.name, 'name'),
+      when: typeof d.when === 'string' ? d.when : '',
+      steps: str(d.steps, 'steps'),
+      botId: typeof d.botId === 'string' ? d.botId : null,
+      sourceSessionId: typeof d.sourceSessionId === 'string' ? d.sourceSessionId : null
+    }
+    return Skills.use((s) => s.save(clean))
+  },
+  'skills:remove': (id) => Skills.use((s) => s.remove(str(id, 'id'))),
 
   'memory:get': () => memoryView,
   'memory:add': (fact) => editMemory((d) => d.changeMemory({ add: [typedFact(fact)], update: [], remove: [] }, { kind: 'edited' })),

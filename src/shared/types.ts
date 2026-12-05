@@ -4,6 +4,7 @@ import type { UsageEvent, UsageShare, UsageView } from './usage'
 import type { ModuleId, Rules } from './rules'
 import type { McpCheck, McpImportResult, McpServerInput, McpServerView } from './mcp'
 import type { Schedule } from './schedules'
+import type { Skill, SkillDraft } from './skills'
 
 export type Role = 'root' | 'system' | 'user' | 'assistant'
 
@@ -485,6 +486,8 @@ export type StreamEvent =
   | { type: 'bots' }
   /** Schedules changed: one was made, ran, ended or was cancelled. */
   | { type: 'schedules' }
+  /** Skills changed: one was saved, edited, deleted or used. */
+  | { type: 'skills' }
   /** A thread changed outside a reply the window started: a bot posted, or a bot's reply began. */
   | { type: 'thread'; sessionId: string }
   /** What every bot is doing now. */
@@ -586,6 +589,14 @@ export interface Api {
     /** The active ones, soonest first (every one, ended ones after, with `all`); a job's only when given. */
     list(filter?: { jobId?: string; all?: boolean }): Promise<Schedule[]>
     cancel(id: string): Promise<Schedule | null>
+  }
+  /** Skills the user recorded (shared/skills.ts): drafted from a chat, reviewed, saved. */
+  skills: {
+    list(): Promise<Skill[]>
+    /** A draft from what came after `fromMessageId` in the chat (null: all of it); nothing is saved. */
+    draft(input: { sessionId: string; fromMessageId: string | null; note?: string | null }): Promise<SkillDraft>
+    save(draft: SkillDraft): Promise<Skill>
+    remove(id: string): Promise<void>
   }
   memory: {
     get(): Promise<MemoryView>

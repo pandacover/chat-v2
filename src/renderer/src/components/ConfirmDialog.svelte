@@ -33,7 +33,7 @@
         <button class="btn" data-confirm-cancel onclick={() => confirmer.answer(false)}>{req.cancel ?? 'Cancel'}</button>
         <button
           use:focusConfirm
-          class="btn solid {req.danger ? '!bg-danger !text-white' : ''}"
+          class="btn solid {req.danger ? '!bg-danger !text-on-solid' : ''}"
           data-confirm-ok
           onclick={() => confirmer.answer(true)}>{req.confirm}</button
         >

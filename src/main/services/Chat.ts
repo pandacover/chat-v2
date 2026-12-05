@@ -18,6 +18,8 @@ import { type ProgressNote, type WatchDeps, makeWatch, pauseNote } from '../agen
 import { CHECKPOINT_PREFIX } from './stuckStore'
 import { SMALL_MODEL } from '@shared/models'
 import { recallModule } from '../agent/recall'
+import { skillsHint } from '../agent/skills'
+import { matchSkills } from '@shared/skills'
 import { jobNotesBlock, noteModule } from '../agent/notes'
 import { HISTORY_NOTE, STEER_NOTE, type NameOf, type TurnPlan, continueNote, fromBotText, planTurn, transcriptText } from '../agent/history'
 import { makeRollover } from './chatRollover'
@@ -558,6 +560,11 @@ export class Chat extends Context.Service<
           const jobs =
             (session.jobId || session.kind === 'primary') && partial === null ? yield* db.use((d) => jobsBlock(d.jobOfSession(session.id) ?? null, d.listJobs())) : ''
           if (jobs) prompt.unshift({ type: 'text', text: jobs })
+          // A new task that seems to fit a skill the user recorded: named in its turn, not the system prompt (agent/skills.ts).
+          if (userAsked) {
+            const hint = yield* db.use((d) => skillsHint(matchSkills(d.listSkills(bot.id), userAsked))).pipe(Effect.orElseSucceed(() => ''))
+            if (hint) prompt.unshift({ type: 'text', text: hint })
+          }
           // The profile as it was when this chat first asked, so the system prompt stays the same.
           const facts = settings.memoryModel ? yield* db.use((d) => d.profile(d.sessionMemoryRev(session.id))) : []
           // And the bot's playbook as it was then: refreshed when a job's thread starts, never mid-thread.

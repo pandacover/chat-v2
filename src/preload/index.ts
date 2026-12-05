@@ -43,6 +43,12 @@ const api: Api = {
     stopApproving: (id) => call('jobs:stopApproving', id),
     remove: (id) => call('jobs:remove', id)
   },
+  skills: {
+    list: () => call('skills:list'),
+    draft: (input) => call('skills:draft', input),
+    save: (draft) => call('skills:save', draft),
+    remove: (id) => call('skills:remove', id)
+  },
   schedules: {
     list: (filter) => call('schedules:list', filter),
     cancel: (id) => call('schedules:cancel', id)

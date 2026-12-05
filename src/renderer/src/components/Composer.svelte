@@ -343,6 +343,21 @@
       }}
     />
     <button class="icon-btn size-8" use:tip={'Attach files'} onclick={() => fileInput?.click()}><Icon name="paperclip" size={16} /></button>
+    {#if app.recordingHere || app.draftingSkill}
+      <!-- Recording a skill (shared/skills.ts): what is said and done from here on, until Save. -->
+      <span class="recorder" data-recording transition:fade={{ duration: 140 }}>
+        {#if app.draftingSkill}
+          <span class="thinking px-1">Drafting skill…</span>
+        {:else}
+          <i class="rec-dot" aria-hidden="true"></i>
+          <span class="hidden @[460px]:inline" use:tip={'Recording what is asked and done here. Save it as a skill bots can follow for similar tasks.'}>Recording</span>
+          <button class="recorder-btn" data-recording-save use:tip={'Stop and draft a skill from it'} onclick={() => void app.finishRecording()}>Save as skill</button>
+          <button class="recorder-x" aria-label="Stop recording" data-recording-cancel use:tip={'Stop recording, save nothing'} onclick={() => app.cancelRecording()}><Icon name="x" size={12} /></button>
+        {/if}
+      </span>
+    {:else}
+      <button class="icon-btn size-8" data-record use:tip={'Record steps as a skill'} onclick={() => app.startRecording()}><Icon name="record" size={16} /></button>
+    {/if}
 
     <!-- What the chat's bot can use: its tools, set in Settings › Bots, not switched per chat. -->
     <button class="tools" aria-label="{botName}'s tools" data-tools={tools.map((t) => t.id).join(' ') || 'none'} use:tip={toolsTip} onclick={() => openSettingsAt('bots')}>
@@ -459,6 +474,50 @@
   .tools:hover {
     background: var(--wash);
     color: var(--fg-2);
+  }
+  /* Recording a skill: a red dot that breathes, and its Save. */
+  .recorder {
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    gap: 6px;
+    height: 28px;
+    padding: 0 4px 0 10px;
+    border-radius: 999px;
+    background: var(--danger-wash);
+    color: var(--danger);
+    font-size: 12.5px;
+    font-weight: 500;
+    white-space: nowrap;
+  }
+  .rec-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 999px;
+    background: currentColor;
+    animation: rec-pulse 1.4s ease-in-out infinite;
+  }
+  .recorder-btn {
+    height: 22px;
+    padding: 0 9px;
+    border-radius: 999px;
+    background: var(--solid);
+    color: var(--on-solid);
+    font-size: 12px;
+  }
+  .recorder-btn:hover {
+    background: var(--solid-hover);
+  }
+  .recorder-x {
+    display: grid;
+    place-items: center;
+    width: 20px;
+    height: 20px;
+    border-radius: 999px;
+    opacity: 0.7;
+  }
+  .recorder-x:hover {
+    opacity: 1;
   }
   /* Approvals go to Tomo first: a blue pill, as for "the assistant is driving". */
   .approver {

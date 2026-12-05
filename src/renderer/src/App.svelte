@@ -6,6 +6,7 @@
   import BrowserPanel from './components/BrowserPanel.svelte'
   import ChatView from './components/ChatView.svelte'
   import ConfirmDialog from './components/ConfirmDialog.svelte'
+  import SkillReview from './components/SkillReview.svelte'
   import FindModal from './components/FindModal.svelte'
   import Icon from './components/Icon.svelte'
   import PanelHome from './components/PanelHome.svelte'
@@ -220,6 +221,9 @@
   {/if}
   {#if app.findOpen}
     <FindModal />
+  {/if}
+  {#if app.skillDraft}
+    {#key app.skillDraft}<SkillReview draft={app.skillDraft} />{/key}
   {/if}
   <ConfirmDialog />
 {/if}
