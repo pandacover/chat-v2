@@ -542,10 +542,6 @@ approve {"everywhere":true,"user_words":"approve things for me from now on"}`)
     expect((await primary()).approvesForUser).toBe('approve things for me from now on')
     expect(await t.d((x) => x.listJobs())).toHaveLength(0)
 
-    // While Tomo decides, the reply shows that it is; the step after says it approved, and who did.
-    const approving: string[] = []
-    const off = await t.run(ComputerUse.use((c) => Effect.sync(() => c.onDoing((e) => e.doing?.approving && approving.push(`${e.doing.approving}: ${e.doing.label}`)))))
-
     // Two new jobs, each asking Builder for more than Scout may do: no card on either.
     for (const task of ['ask Builder | Write the notes file', 'ask Builder | Write the plan file']) {
       await t.send(`start Scout | ${task}`)
@@ -556,12 +552,8 @@ approve {"everywhere":true,"user_words":"approve things for me from now on"}`)
       const scoutThread = (await t.d((x) => x.workerThread(job.id, scout.id)))!
       const said = (await t.d((x) => x.activePath(x.getSession(scoutThread.id)!).map((n) => n.message.content))).join(' ')
       expect(said).toContain('Tomo approved for you')
-      expect(said).toContain('"by":"Tomo"')
     }
     await t.until(t.idle, 'replies')
-    off()
-    expect(approving).toHaveLength(2)
-    expect(approving.every((a) => a.startsWith('Tomo: '))).toBe(true)
 
     // Taken back: the next new job asks the user again.
     await t.send('Ask me again\napprove {"everywhere":true,"on":false}')

@@ -23,12 +23,7 @@ export interface DeputyRequest {
  * Answers approvals for the user where they let it (services/Chat.ts): approved, or left to the
  * user with a note for their card on why. Null when it isn't its to answer.
  */
-export type Deputy = (
-  request: DeputyRequest,
-  signal: AbortSignal,
-  /** Called once it starts deciding (the bot's name), so the reply can show that it is. */
-  deciding?: (by: string) => void
-) => Promise<{ approved: true } | { approved: false; note: string } | null>
+export type Deputy = (request: DeputyRequest, signal: AbortSignal) => Promise<{ approved: true } | { approved: false; note: string } | null>
 
 /** The reply a wait belongs to, so the chat can show it in the right place. */
 export interface Owner {

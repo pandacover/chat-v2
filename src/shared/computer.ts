@@ -24,8 +24,6 @@ export interface ComputerDoing {
   label: string
   detail?: string
   quiet: boolean
-  /** A bot deciding, for the user, an approval they let it answer (its name); `label` is what it is deciding. */
-  approving?: string
 }
 
 /** What computer use is waiting on the user for, in which chat and reply; null when nothing. */
