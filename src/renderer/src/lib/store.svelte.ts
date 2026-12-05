@@ -7,6 +7,8 @@ import type { McpServerInput, McpServerView } from '@shared/mcp'
 import type { Schedule } from '@shared/schedules'
 import type { Skill, SkillDraft } from '@shared/skills'
 import type { Ask, AskAnswer, SecretInfo } from '@shared/asks'
+import { theme } from './theme.svelte'
+import { appearance } from './appearance.svelte'
 import type {
   Attachment,
   Bot,
@@ -1613,6 +1615,17 @@ class AppState {
     }
     if (e.type === 'secrets') {
       void this.loadSecrets()
+      return
+    }
+    // Tomo changed a setting on the user's OK (agent/appSettings.ts).
+    if (e.type === 'appearance') {
+      if (e.theme) theme.set(e.theme)
+      if (e.textSize) appearance.set('size', e.textSize)
+      return
+    }
+    if (e.type === 'settings') {
+      void this.loadSettings()
+      void this.loadMcp()
       return
     }
     if (e.type === 'jobs') {

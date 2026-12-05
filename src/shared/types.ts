@@ -493,6 +493,10 @@ export type StreamEvent =
   | { type: 'asks'; asks: Ask[] }
   /** A secret was saved or deleted: reload the list (never values). */
   | { type: 'secrets' }
+  /** Tomo changed a setting kept in the window (agent/appSettings.ts): apply it. */
+  | { type: 'appearance'; theme?: 'system' | 'light' | 'dark'; textSize?: 'compact' | 'default' | 'large' }
+  /** Tomo changed a saved setting or an MCP server: read them again. */
+  | { type: 'settings' }
   /** A thread changed outside a reply the window started: a bot posted, or a bot's reply began. */
   | { type: 'thread'; sessionId: string }
   /** What every bot is doing now. */

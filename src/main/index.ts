@@ -37,6 +37,7 @@ import { ElevenLabs } from './services/ElevenLabs'
 import { Speech } from './services/Speech'
 import { Skills } from './services/Skills'
 import { Asks } from './services/Asks'
+import { appSettingsLayer } from './services/AppSettingsTools'
 import { videosLayer } from './services/Videos'
 import { probeVideo, videoFrames } from './video'
 import { type SecretCipher, SettingsStore } from './services/SettingsStore'
@@ -292,7 +293,13 @@ const makeRuntime = () => {
   const skills = Skills.layer.pipe(Layer.provide(Layer.mergeAll(chat, providers)), Layer.provide(Layer.succeed(Broadcaster, broadcaster)))
   // Cards bots wait on: a pick between options, or a secret typed privately (services/Asks.ts).
   const asks = Asks.layer(cipher).pipe(Layer.provide(Layer.mergeAll(chat, providers)), Layer.provide(Layer.succeed(Broadcaster, broadcaster)))
-  return ManagedRuntime.make(Layer.mergeAll(jobs, team, scheduler, videos, mcpTools, skills, asks, providers, computer, usage, reconciler))
+  // Tomo changing the app's settings and MCP servers when the user asks, each on their OK (services/AppSettingsTools.ts).
+  const appTools = appSettingsLayer({
+    settingsChanged: (s) => {
+      for (const win of BrowserWindow.getAllWindows()) pinWindow(win, s.alwaysOnTop)
+    }
+  }).pipe(Layer.provide(Layer.mergeAll(chat, providers, computer)), Layer.provide(Layer.succeed(Broadcaster, broadcaster)))
+  return ManagedRuntime.make(Layer.mergeAll(jobs, team, scheduler, videos, mcpTools, skills, asks, appTools, providers, computer, usage, reconciler))
 }
 
 let runtime: ManagedRuntime.ManagedRuntime<MainServices | AppPaths, unknown> | null = null

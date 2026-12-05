@@ -134,13 +134,41 @@ await until(() => lastReply().then((t) => t.includes('{{secret:bank-pin}}')), 'a
 await say('what secrets do I have')
 await until(() => lastReply().then((t) => t.includes('github-token') && t.includes('bank-pin')), 'list_secrets names both')
 
-// 5. Settings › Secrets.
+// 5. Tomo changes settings, each on the user's OK.
+const approval = '[data-computer-wait=approval]'
+const approve = async () => {
+  await sleep(900) // Approve arms after a beat.
+  await page.locator(`${approval} .cu-btn.primary`).click()
+}
+await say('make it dark please')
+await until(() => page.locator(approval).count().then((n) => n === 1), 'changing the theme asks first')
+ok((await page.locator(approval).textContent()).includes('theme to dark'), 'and the card says what changes')
+ok((await page.evaluate(() => document.documentElement.dataset.theme)) !== 'dark', 'nothing changed before the OK')
+await approve()
+await until(() => page.evaluate(() => document.documentElement.dataset.theme === 'dark'), 'approved, the window turns dark')
+await say('connect the github server')
+await until(() => page.locator(approval).count().then((n) => n === 1), 'connecting a server asks first')
+const card = await page.locator(approval).textContent()
+ok(card.includes('npx -y @modelcontextprotocol/server-github'), 'the card shows the exact command that would run')
+ok(card.includes('GITHUB_PERSONAL_ACCESS_TOKEN = «github-token»') && !card.includes(TOKEN.slice(0, 12)), 'and the token by its name, never its value')
+await shots('5-mcp-approval', approval)
+await approve()
+await until(() => lastReply().then((t) => t.includes('Connected github')), 'approved, the server is connected')
+await say('now remove the github server')
+await until(() => page.locator(approval).count().then((n) => n === 1), 'removing it asks too')
+await page.locator(`${approval} .cu-btn.line`).click()
+await until(() => lastReply().then((t) => t.includes("didn't approve")), 'denied, nothing changes')
+const mcpFile = readFileSync(join(data, 'mcp.json'), 'utf8')
+ok(mcpFile.includes('"github"') && mcpFile.includes('GITHUB_PERSONAL_ACCESS_TOKEN'), 'mcp.json keeps the server')
+await page.evaluate(() => (document.documentElement.dataset.theme = 'light'))
+
+// 6. Settings › Secrets.
 await page.keyboard.press(process.platform === 'darwin' ? 'Meta+,' : 'Control+,')
 await page.locator('button', { hasText: 'Secrets' }).first().click()
 await until(() => page.locator('[data-secret]').count().then((n) => n === 2), 'Settings › Secrets lists both')
 await shots('4-settings', '#settings-secrets')
 
-// 6. Nowhere in the page or the data folder.
+// 7. Nowhere in the page or the data folder.
 const html = await page.evaluate(() => document.documentElement.outerHTML)
 ok(!html.includes(TOKEN) && !html.includes(PIN), 'the page holds neither value')
 await app.close()

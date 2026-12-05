@@ -36,6 +36,29 @@ const script: Script = async function* (t) {
     yield t.result()
     return
   }
+  if (/make it dark/i.test(said)) {
+    const r = yield* t.tool('mcp__app__change_setting', { setting: 'theme', value: 'dark' })
+    yield* t.text(`Tool said: ${answered(r)}`)
+    yield t.result()
+    return
+  }
+  if (/connect (the )?git/i.test(said)) {
+    const r = yield* t.tool('mcp__app__add_mcp_server', {
+      name: 'github',
+      command: 'npx',
+      args: ['-y', '@modelcontextprotocol/server-github'],
+      env: { GITHUB_PERSONAL_ACCESS_TOKEN: '{{secret:github-token}}' }
+    })
+    yield* t.text(`Tool said: ${answered(r)}`)
+    yield t.result()
+    return
+  }
+  if (/remove (the )?git/i.test(said)) {
+    const r = yield* t.tool('mcp__app__remove_mcp_server', { server: 'github' })
+    yield* t.text(`Tool said: ${answered(r)}`)
+    yield t.result()
+    return
+  }
   if (/what secrets/i.test(said)) {
     const r = yield* t.tool('mcp__ask__list_secrets', {})
     yield* t.text(`Tool said: ${answered(r)}`)

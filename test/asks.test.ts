@@ -102,3 +102,13 @@ describe('ask tools', () => {
     expect(choiceAnswerText({ kind: 'declined' })).toContain('dismissed')
   })
 })
+
+describe('app settings tools', () => {
+  test("the approval card is written from the change: the command, URLs, and secrets by name", async () => {
+    const { describeServer } = await import('../src/main/agent/appSettings')
+    expect(
+      describeServer({ command: 'npx', args: ['-y', 'a server'], env: { TOKEN: '{{secret:gh}}', MODE: 'x'.repeat(80) }, headers: { Authorization: 'Bearer {{secret:api}}' }, enabled: false })
+    ).toEqual(['Runs on this computer: npx -y "a server"', `Env TOKEN = «gh»`, `Env MODE = ${'x'.repeat(57)}…`, 'Header Authorization: Bearer «api»', 'Turned off: replies stop using it'])
+    expect(describeServer({ url: 'https://mcp.test/sse' })).toEqual(['Connects to: https://mcp.test/sse'])
+  })
+})
