@@ -4,7 +4,7 @@
   import { stopShortcutLabel } from '@shared/computer'
   import type { Attachment } from '@shared/types'
   import { isMac, modKey, shortcut } from '@/lib/keys'
-  import { fade, pop } from '@/lib/motion'
+  import { fade, pop, slide } from '@/lib/motion'
   import { app } from '@/lib/store.svelte'
   import { clock, voice } from '@/lib/voice.svelte'
   import { applyEdit, listEditing } from '@/lib/textarea'
@@ -13,6 +13,9 @@
   import Mascot from './Mascot.svelte'
   import ModelPicker from './ModelPicker.svelte'
   import PointButton from './PointButton.svelte'
+  import ApprovalToggle from './ApprovalToggle.svelte'
+  import ComposerAddMenu from './ComposerAddMenu.svelte'
+  import RecordingStrip from './RecordingStrip.svelte'
   import { openSettingsAt } from '@/lib/settingsNav'
 
   let {
@@ -70,6 +73,7 @@
       : `${botName} has no tools on. Turn on the browser or computer in Settings › Bots`
   )
   const stopping = $derived(busy && !answering && !sendsWhileBusy)
+
 
   export const focus = () => textarea?.focus()
 
@@ -270,7 +274,10 @@
   </div>
 {/if}
 
-<div class="composer relative z-0 w-full rounded-[20px] text-left transition-shadow duration-200" class:focused>
+<div class="composer @container relative z-0 w-full rounded-[20px] text-left transition-shadow duration-200" class:focused>
+  {#if app.recordingHere || app.draftingSkill}
+    <div transition:slide={{ duration: 200 }}><RecordingStrip /></div>
+  {/if}
   {#if app.draftAttachments.length > 0 || uploading > 0}
     <div class="flex flex-wrap items-center gap-1.5 px-3 pt-3">
       {#each app.draftAttachments as a (a.id)}<AttachmentChip attachment={a} onremove={() => removeAttachment(a)} />{/each}
@@ -327,13 +334,15 @@
         void addFiles([...(input.files ?? [])]).then(() => (input.value = ''))
       }}
     />
-    <button class="icon-btn size-8" use:tip={'Attach files'} onclick={() => fileInput?.click()}><Icon name="paperclip" size={16} /></button>
-
-    <!-- What the chat's bot can use: its tools, set in Settings › Bots, not switched per chat. -->
+    <!-- Left: what to add or start (+), then what this chat's bot may do. -->
+    <ComposerAddMenu onattach={() => fileInput?.click()} />
+    {#if computerOn}<PointButton onadded={() => textarea?.focus()} />{/if}
+    <span class="mx-1 h-4 w-px shrink-0 bg-[var(--line-2)]" aria-hidden="true"></span>
+    <!-- Its tools, set in Settings › Bots, not switched per chat. -->
     <button class="tools" aria-label="{botName}'s tools" data-tools={tools.map((t) => t.id).join(' ') || 'none'} use:tip={toolsTip} onclick={() => openSettingsAt('bots')}>
       {#each tools as t (t.id)}<Icon name={t.icon} size={14} />{:else}<Icon name="sliders" size={14} />{/each}
     </button>
-    {#if computerOn}<PointButton onadded={() => textarea?.focus()} />{/if}
+    <ApprovalToggle />
     <span class="ml-auto"></span>
     <ModelPicker placement="up" value={model} onchange={onmodel} />
     <button

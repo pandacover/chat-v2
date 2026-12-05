@@ -2,8 +2,10 @@
   // What a bot said in the open: a task, message or report in a job's shared thread, or a message
   // another bot sent to a bot's own thread. In Tomo's conversation a report comes as this card,
   // labelled with its job, which it opens. The card names who wrote it and who it is for, and says
-  // when it is waiting for the user's OK, was declined, or was stopped for bouncing.
+  // when it is waiting for the user's OK, was declined, or was stopped for bouncing. A watch's wake
+  // (services/Scheduler.ts) shows what changed, field by field, then the bot's own message.
   import type { Attachment, Job, Message } from '@shared/types'
+  import { parseWatchWake } from '@shared/schedules'
   import AttachmentChip from './AttachmentChip.svelte'
   import { tip } from '@/lib/tooltip'
   import { fly } from '@/lib/motion'
@@ -19,7 +21,9 @@
   const to = $derived(message.post?.to ? botBy(message.post.to) : null)
   /** A bot's message in another bot's own thread is a user turn there; it says what it was. */
   const kind = $derived(message.post?.kind ?? 'message')
-  const label = $derived(kind === 'task' ? 'Task' : kind === 'report' ? 'Report' : 'Message')
+  const wake = $derived(parseWatchWake(message.content))
+  const label = $derived(wake ? 'Watch' : kind === 'task' ? 'Task' : kind === 'report' ? 'Report' : 'Message')
+  const wakeHref = $derived(wake ? (/^https?:\/\//.test(wake.address) ? wake.address : `https://${wake.address}`) : '')
   const inThread = $derived(message.role === 'user')
   const postState = $derived(message.post?.state ?? null)
   const presence = $derived(author ? (app.presence[author.id] ?? null) : null)
@@ -63,9 +67,34 @@
       <Icon name={copied ? 'check' : 'copy'} size={13} />
     </button>
   </div>
-  <div class="text-[14.5px]">
-    <Markdown source={message.content} streaming={false} live={false} />
-  </div>
+  {#if wake}
+    <div class="text-[14.5px]" data-watch-wake>
+      <div class="flex min-w-0 items-center gap-1.5 text-[13px] text-fg-2">
+        <Icon name={wake.stopped ? 'alert' : 'eye'} size={13} class="shrink-0 text-fg-3" />
+        <a class="min-w-0 truncate underline decoration-line-2 underline-offset-2 hover:text-fg" href={wakeHref} target="_blank" rel="noreferrer" use:tip={wakeHref}>{wake.address}</a>
+        <span class="shrink-0 text-fg-3">{wake.stopped ? 'stopped being watched' : 'changed'}</span>
+      </div>
+      {#if wake.stopped}
+        <p class="mt-1.5 text-fg-2">{wake.stopped}</p>
+      {:else}
+        <div class="mt-2 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 rounded-[10px] bg-wash px-3 py-2 font-mono text-[12.5px] leading-[1.5]" data-watch-changes>
+          {#each wake.changes as c (c.field)}
+            <span class="text-fg-3">{c.field}</span>
+            <span class="min-w-0 break-words">
+              {#if c.from !== null}<span class="text-fg-3 line-through decoration-fg-4">{c.from}</span><span class="px-1.5 text-fg-4">→</span>{/if}<span class="text-fg">{c.to}</span>
+            </span>
+          {/each}
+        </div>
+      {/if}
+      {#if wake.message}
+        <p class="mt-2 whitespace-pre-wrap text-fg-2"><span class="text-fg-3">{wake.stopped ? 'It was to:' : 'Then:'}</span> {wake.message}</p>
+      {/if}
+    </div>
+  {:else}
+    <div class="text-[14.5px]">
+      <Markdown source={message.content} streaming={false} live={false} />
+    </div>
+  {/if}
   {#if message.attachments.length > 0}
     <!-- What the reporting bot made for you (a screenshot it saved), carried from its thread. -->
     <div class="mt-2.5 flex flex-wrap gap-2" data-post-files>

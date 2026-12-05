@@ -5,6 +5,9 @@ import type { ComputerDoing, ComputerMode, ComputerWait } from '@shared/computer
 import type { UpdateState } from '@shared/types'
 import type { McpServerInput, McpServerView } from '@shared/mcp'
 import type { Schedule } from '@shared/schedules'
+import type { Skill, SkillDraft } from '@shared/skills'
+import type { Ask, AskAnswer, SecretInfo } from '@shared/asks'
+import { settleable } from '@shared/settle'
 import type {
   Attachment,
   Bot,
@@ -118,6 +121,13 @@ const draftTitle = (text: string) => {
 /** Cleans up the "Error invoking remote method" noise Electron sometimes adds. */
 const describe = (e: unknown) => (e instanceof Error ? e.message : String(e)).replace(/^Error invoking remote method '[^']+': (Error: )?/, '')
 
+
+/**
+ * The words Tomo approves by when the user turns approving on with the composer's switch (rather
+ * than saying it in words to Tomo): what the task needs, nothing risky (main/agent/deputy.ts).
+ */
+export const SWITCH_WORDS = 'Approve what my bots need to do the tasks I give them. Ask me about anything risky or outside the task.'
+
 class AppState {
   /** Every thread but the primary's conversation, each with where it stands (running, unread…). */
   sessions = $state<ListedSession[]>([])
@@ -143,6 +153,21 @@ class AppState {
   jobDetail = $state<JobDetail | null>(null)
   /** Every active schedule (bots' own future work), soonest first. */
   schedules = $state<Schedule[]>([])
+  /** Skills the user recorded and saved (Settings › Skills). */
+  skills = $state<Skill[]>([])
+  /** Cards bots wait on: a pick between options, or a secret (shared/asks.ts). Oldest first. */
+  asks = $state<Ask[]>([])
+  /** The secrets typed into those cards, by name (never values): Settings › Secrets. */
+  secrets = $state<SecretInfo[]>([])
+  /**
+   * Recording a skill: in which chat (null: a new chat, bound when it becomes one), after which
+   * message (null: from its start). Only on this device, until it is saved or dropped.
+   */
+  recording = $state<{ sessionId: string | null; fromMessageId: string | null; startedAt: number } | null>(null)
+  /** The recording is being drafted into a skill. */
+  draftingSkill = $state(false)
+  /** A skill under review before it is saved: a fresh draft, an edit, or one being written by hand. */
+  skillDraft = $state<SkillDraft | null>(null)
   /** The primary bot's conversation is open (rather than a job's thread). */
   isPrimary = $derived(this.view?.session.kind === 'primary')
   /** Each job by its thread, for labelling turns and finding a thread's job. */
@@ -560,11 +585,13 @@ class AppState {
     api.updates.onEvent((s) => (this.update = s))
     void api.computer.supported().then((on) => (this.computerSupported = on))
     void api.computer.waiting().then((w) => (this.computerWait = w))
+    void api.asks.list().then((a) => (this.asks = a)).catch(() => {})
     void api.updates.get().then((s) => (this.update = s))
     void api.bots.presence().then((p) => (this.presence = p)).catch(() => {})
     addEventListener('beforeunload', () => this.saveDrafts())
     setInterval(() => (this.minute = Date.now()), 60_000)
     void this.loadSchedules()
+    void this.loadSkills()
     const [, , , primary] = await Promise.all([this.refreshSessions(), this.loadSettings(), this.loadBots(), this.attempt(() => api.jobs.primary())])
     // The new chat's unsent draft (from before bots) is now said to the primary.
     const loose = this.drafts.get('')
@@ -626,6 +653,103 @@ class AppState {
       () => void this.loadMcp()
     )
     return servers.ok
+  }
+
+  /** The card waiting in reply `messageId`, if any. */
+  askIn(messageId: string) {
+    return this.asks.find((a) => a.messageId === messageId) ?? null
+  }
+
+  /** Answers a card; the list comes back by event. False when it had already gone (answered elsewhere, or the reply stopped). */
+  async answerAsk(id: string, answer: AskAnswer) {
+    const ok = await this.attempt(() => api.asks.answer(id, answer))
+    if (ok === false) this.asks = this.asks.filter((a) => a.id !== id)
+    return ok === true
+  }
+
+  async loadSecrets() {
+    const list = await this.attempt(() => api.asks.secrets())
+    if (list) this.secrets = list
+  }
+
+  async removeSecret(name: string) {
+    this.secrets = this.secrets.filter((s) => s.name !== name)
+    await this.attempt(() => api.asks.removeSecret(name))
+    void this.loadSecrets()
+  }
+
+  async loadSkills() {
+    const list = await this.attempt(() => api.skills.list())
+    if (list) this.skills = list
+  }
+
+  /** The actions taken in the recorded part of the open chat so far (its step lines). */
+  get recordedActions() {
+    const r = this.recording
+    const path = this.view?.path
+    if (!r || !path || !this.recordingHere) return 0
+    const at = r.fromMessageId ? path.findIndex((n) => n.message.id === r.fromMessageId) : -1
+    let n = 0
+    for (const node of path.slice(at + 1)) if (node.message.role === 'assistant') n += node.message.content.match(/^::step /gm)?.length ?? 0
+    return n
+  }
+
+  /** Whether the open chat is the one being recorded. */
+  get recordingHere() {
+    const r = this.recording
+    return !!r && (r.sessionId === null ? this.view === null : r.sessionId === this.view?.session.id)
+  }
+
+  /** Starts recording in the open chat: what comes after the last message shown. */
+  startRecording() {
+    const view = this.view
+    this.recording = { sessionId: view?.session.id ?? null, fromMessageId: view?.path.at(-1)?.message.id ?? null, startedAt: Date.now() }
+  }
+
+  cancelRecording() {
+    this.recording = null
+  }
+
+  /** Stops recording and drafts a skill from it, for review (nothing is saved yet). */
+  async finishRecording() {
+    const r = this.recording
+    if (!r || this.draftingSkill) return
+    const sessionId = r.sessionId ?? this.view?.session.id ?? null
+    if (!sessionId) return this.toast('Nothing recorded yet: ask for the task, let it run, then save.')
+    this.draftingSkill = true
+    try {
+      const draft = await this.attempt(() => api.skills.draft({ sessionId, fromMessageId: r.fromMessageId }))
+      if (!draft) return
+      this.recording = null
+      this.skillDraft = draft
+    } finally {
+      this.draftingSkill = false
+    }
+  }
+
+  /** A blank skill to write by hand (Settings › Skills). */
+  newSkill() {
+    this.skillDraft = { name: '', when: '', steps: '', botId: null, sourceSessionId: null }
+  }
+
+  editSkill(s: Skill) {
+    this.skillDraft = { id: s.id, name: s.name, when: s.when, steps: s.steps, botId: s.botId, sourceSessionId: s.sourceSessionId }
+  }
+
+  async saveSkill(draft: SkillDraft) {
+    const saved = await this.attempt(() => api.skills.save(draft))
+    if (!saved) return false
+    this.skillDraft = null
+    this.toast(draft.id ? 'Skill updated' : `Saved the skill “${saved.name}”`, 'info')
+    await this.loadSkills()
+    return true
+  }
+
+  async removeSkill(id: string) {
+    const at = this.skills.findIndex((s) => s.id === id)
+    const removed = at >= 0 ? this.skills.splice(at, 1) : []
+    const ok = await this.attempt(() => api.skills.remove(id).then(() => true))
+    if (!ok && removed[0]) this.skills.splice(at, 0, removed[0])
   }
 
   async loadSchedules() {
@@ -779,6 +903,25 @@ class AppState {
     )
   }
 
+  /** The open jobs that went quiet and can be finished in one go (shared/settle.ts). */
+  get quietJobs() {
+    return settleable({
+      // A job with an unsent draft stays with the jobs that need the user.
+      jobs: this.jobs.filter((j) => !j.threadId || !this.hasDraft(j.threadId)),
+      threads: this.sessions,
+      scheduled: new Set(this.schedules.flatMap((s) => (s.status === 'active' && s.jobId ? [s.jobId] : []))),
+      waitingIn: new Set([...(this.computerWait ? [this.computerWait.sessionId] : []), ...this.asks.map((a) => a.sessionId)]),
+      now: this.minute
+    })
+  }
+
+  /** Finishes these jobs at once, as each row's Mark finished would. */
+  async settleJobs(ids: string[]) {
+    for (const id of ids) this.patchJob(id, 'status', 'done')
+    await this.attempt(() => api.jobs.settle(ids))
+    void this.refreshJobs()
+  }
+
   /** Approvals on a job go to the user again: Tomo stops answering them. */
   async stopApproving(id: string) {
     await this.optimistic(
@@ -787,6 +930,38 @@ class AppState {
       () => api.jobs.stopApproving(id),
       () => void this.refreshJobs(),
       () => void this.refreshJobs()
+    )
+  }
+
+  /** The composer's switch, turned on: Tomo answers this job's approvals by the switch's words. */
+  async approveOnJob(id: string) {
+    await this.optimistic(
+      `job-approver:${id}`,
+      () => this.patchJob(id, 'approvesForUser', SWITCH_WORDS),
+      () => api.jobs.approve(id, SWITCH_WORDS),
+      () => void this.refreshJobs(),
+      () => void this.refreshJobs()
+    )
+  }
+
+  /** The composer's switch, turned on outside a job: Tomo answers approvals everywhere, new jobs and threads too. */
+  async approveEverywhere() {
+    const primary = this.primaryBot
+    if (!primary) return
+    await this.optimistic(
+      `bot-approver`,
+      () => {
+        const at = this.bots.findIndex((b) => b.id === primary.id)
+        const was = this.bots[at]?.approvesForUser ?? null
+        if (at >= 0) this.bots[at]!.approvesForUser = SWITCH_WORDS
+        return () => {
+          const now = this.bots.findIndex((b) => b.id === primary.id)
+          if (now >= 0) this.bots[now]!.approvesForUser = was
+        }
+      },
+      () => api.bots.approve(SWITCH_WORDS),
+      (list) => (this.bots = list),
+      () => void this.loadBots()
     )
   }
 
@@ -943,6 +1118,8 @@ class AppState {
   /** Installs a fresh view and catches up any replies that are still streaming. */
   setView(view: SessionView) {
     if (view.session.kind === 'primary') this.primaryId = view.session.id
+    // A recording started on a new chat goes with the chat it became.
+    if (this.recording?.sessionId === null && this.view === null) this.recording.sessionId = view.session.id
     // Another chat: its own panel shows, with the artifacts and the browser opened in it; this
     // chat's waits for it to come back.
     this.switchPanel(this.view?.session.id ?? '', view.session.id)
@@ -1444,6 +1621,25 @@ class AppState {
         void this.loadSchedules()
         if (this.jobDetail) void this.loadJobDetail(this.jobDetail.job.id)
       }, 120)
+      return
+    }
+    if (e.type === 'skills') {
+      void this.loadSkills()
+      return
+    }
+    if (e.type === 'asks') {
+      this.asks = e.asks
+      return
+    }
+    if (e.type === 'secrets') {
+      void this.loadSecrets()
+      return
+    }
+    // A theme or text size Tomo changed: main.ts applies it (the store stays free of the window's media queries, for tests).
+    if (e.type === 'appearance') return
+    if (e.type === 'settings') {
+      void this.loadSettings()
+      void this.loadMcp()
       return
     }
     if (e.type === 'jobs') {

@@ -3,6 +3,7 @@ import { basename } from 'node:path'
 import { Context, Effect, Layer } from 'effect'
 import { type ConfigError, InvalidInput, type MissingApiKey, ProviderError, errorMessage } from '../errors'
 import { requestWithRetry } from '../http'
+import { ELEVENLABS_STT_MODEL } from '../stt'
 import { SettingsStore } from './SettingsStore'
 
 const MAX_AUDIO_BYTES = 100 * 1024 * 1024
@@ -54,7 +55,8 @@ export class ElevenLabs extends Context.Service<
       const post = Effect.fn('ElevenLabs.post')(function* (form: FormData, timeoutMs: number) {
         const key = yield* settings.apiKey('elevenlabs')
         const config = yield* settings.get
-        form.append('model_id', config.sttModel)
+        // Settings' model is ElevenLabs' only while ElevenLabs is the voice provider (else it's OpenAI's).
+        form.append('model_id', config.sttProvider === 'elevenlabs' ? config.sttModel : ELEVENLABS_STT_MODEL)
         if (config.sttLanguage) form.append('language_code', config.sttLanguage)
 
         const res = yield* Effect.tryPromise({

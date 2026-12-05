@@ -30,6 +30,7 @@ const api: Api = {
     remove: (id) => call('bots:remove', id),
     setPrimary: (id) => call('bots:setPrimary', id),
     stopApproving: () => call('bots:stopApproving'),
+    approve: (words) => call('bots:approve', words),
     presence: () => call('bots:presence')
   },
   jobs: {
@@ -41,7 +42,21 @@ const api: Api = {
     detail: (id) => call('jobs:detail', id),
     rename: (id, title) => call('jobs:rename', id, title),
     stopApproving: (id) => call('jobs:stopApproving', id),
-    remove: (id) => call('jobs:remove', id)
+    approve: (id, words) => call('jobs:approve', id, words),
+    remove: (id) => call('jobs:remove', id),
+    settle: (ids) => call('jobs:settle', ids)
+  },
+  skills: {
+    list: () => call('skills:list'),
+    draft: (input) => call('skills:draft', input),
+    save: (draft) => call('skills:save', draft),
+    remove: (id) => call('skills:remove', id)
+  },
+  asks: {
+    list: () => call('asks:list'),
+    answer: (id, answer) => call('asks:answer', id, answer),
+    secrets: () => call('asks:secrets'),
+    removeSecret: (name) => call('asks:removeSecret', name)
   },
   schedules: {
     list: (filter) => call('schedules:list', filter),

@@ -124,7 +124,7 @@ export class Team extends Context.Service<
      * own thread on it (posted in the job's shared thread too, as a message is). With no job: a
      * new job for the bot, `text` its task, as start_job opens one. Returns the turn it made.
      */
-    readonly wake: (input: WakeInput) => Effect.Effect<{ messageId: string; jobId: string; threadId: string }, DbError | NotFound | InvalidInput>
+    readonly wake: (input: WakeInput) => Effect.Effect<{ messageId: string; jobId: string | null; threadId: string }, DbError | NotFound | InvalidInput>
   }
 >()('chat-v2/Team') {
   static readonly layer = Layer.effect(
@@ -642,6 +642,15 @@ export class Team extends Context.Service<
             return { bot, from: (input.fromBotId ? d.getBot(input.fromBotId) : undefined) ?? bot, primary: d.primaryBot() }
           })
           if (!bot || !from) return yield* fail('Its bot is gone.')
+          // No job, set in the primary's chat with the user (a watch set there): back into that chat.
+          const chatSession = !input.jobId && input.sessionId ? sync((d) => d.getSession(input.sessionId!)) : undefined
+          if (chatSession?.kind === 'primary') {
+            if (!bot.isPrimary) return yield* fail('Only the primary bot is woken in its chat.')
+            const turn = yield* chat.queue({ sessionId: chatSession.id, text: input.text, from: from.id, post: { kind: 'message', to: bot.id, state: null }, via: chatSession.id })
+            changed(chatSession.id)
+            pushPresence()
+            return { messageId: turn.messageId, jobId: null, threadId: chatSession.id }
+          }
           // No job: a new one for the bot, as start_job opens one.
           if (!input.jobId) {
             const { job } = sync((d) => d.createJob({ title: titleFrom(input.title?.trim() || input.text), botId: bot.id, threadBotId: primary.id }))

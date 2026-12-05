@@ -1,10 +1,13 @@
 // A single shared tooltip, used through the `tip` action instead of the native `title`
-// attribute (which waits ~1.5 s and cannot be styled).
+// attribute (which cannot be styled). It keeps title's manner, though: it waits a moment under a
+// still pointer before showing, so passing over the UI never flashes one.
 
 export type TipInput = string | { text: string; kbd?: string; placement?: 'top' | 'bottom' } | null | undefined
 
-// Long enough not to flash while the pointer crosses the UI, short enough to feel immediate.
-const DELAY = 200
+// As a native title waits: a resting pointer, not one crossing the UI. The hover popovers
+// (UpdateButton, UsageMeter) wait as long.
+export const TIP_DELAY = 700
+const DELAY = TIP_DELAY
 // After a tooltip hides, the next one shows instantly for this long (moving along a toolbar).
 const WARM = 450
 

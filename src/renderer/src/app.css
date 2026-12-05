@@ -53,6 +53,11 @@
   --glass-ring: rgb(0 0 0 / 0.07);
   /* The glass of an active sidebar row as it looks over the sidebar, opaque (what fades under its actions). */
   --glass-on-side: #fbfaf9;
+  /* Tooltips and hover popovers: the canvas itself, edged by a hairline (in light nothing reads
+     lighter than the canvas, so the edge is a shade darker; in dark it is a shade lighter). */
+  --pop-bg: var(--canvas);
+  --pop-edge: #e2ded9;
+  --pop-shadow: 0 1px 2px rgb(0 0 0 / 0.05), 0 6px 18px -8px rgb(0 0 0 / 0.16);
   /* Soft colour in the canvas, so the glass above it has something to frost. */
   --canvas-glow: radial-gradient(55% 45% at 50% 0%, rgb(202 220 252 / 0.32), transparent 72%), radial-gradient(45% 45% at 100% 100%, rgb(255 216 176 / 0.22), transparent 70%), radial-gradient(40% 40% at 0% 100%, rgb(246 184 200 / 0.14), transparent 70%);
   color-scheme: light;
@@ -95,6 +100,9 @@
   --glass-edge: rgb(255 255 255 / 0.09);
   --glass-ring: rgb(255 255 255 / 0.09);
   --glass-on-side: #19191b;
+  --pop-bg: var(--canvas);
+  --pop-edge: #2c2c30;
+  --pop-shadow: 0 1px 2px rgb(0 0 0 / 0.5), 0 10px 24px -10px rgb(0 0 0 / 0.8);
   --canvas-glow: radial-gradient(55% 45% at 50% 0%, rgb(160 185 209 / 0.12), transparent 72%), radial-gradient(45% 45% at 100% 100%, rgb(255 216 176 / 0.06), transparent 70%), radial-gradient(40% 40% at 0% 100%, rgb(246 184 200 / 0.05), transparent 70%);
   color-scheme: dark;
 }
@@ -581,8 +589,10 @@ code.hljs {
   max-width: min(300px, calc(100vw - 12px));
   padding: 5px 9px;
   border-radius: 8px;
-  background: var(--solid);
-  color: var(--on-solid);
+  background: var(--pop-bg);
+  color: var(--fg);
+  border: 1px solid var(--pop-edge);
+  box-shadow: var(--pop-shadow);
   font-family: var(--font-ui);
   font-size: 12px;
   line-height: 1.35;
@@ -815,7 +825,14 @@ kbd.studio-kbd {
     var(--shadow-sm);
 }
 
-/* Glass that floats: the composer, popovers, the scroll-to-end pill. */
+/* Hover popovers (the update and usage rows' details): as the tooltip, the canvas with a hairline edge. */
+.popover-surface {
+  background: var(--pop-bg);
+  border: 1px solid var(--pop-edge);
+  box-shadow: var(--pop-shadow);
+}
+
+/* Glass that floats: the composer, menus, the scroll-to-end pill. */
 .glass-float {
   background: var(--glass-bg);
   -webkit-backdrop-filter: blur(24px) saturate(180%);

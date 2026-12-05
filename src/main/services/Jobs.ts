@@ -7,7 +7,7 @@
 // chat, after which Tomo starts a fresh agent session. After each reply in a job's thread
 // the job's one-line summary is brought up to date by the small model.
 import { Context, Effect, FiberMap, Layer } from 'effect'
-import type { JobStatus, SessionView } from '@shared/types'
+import type { Job, JobStatus, SessionView } from '@shared/types'
 import { type DbError, InvalidInput, type NotFound, quiet } from '../errors'
 import { Agent } from '../agent/driver'
 import { ComputerUse } from '../computer'
@@ -15,6 +15,7 @@ import { SUMMARY_INSTRUCTIONS, cleanSummary, summaryPrompt } from '../jobs'
 import { Attachments } from './Attachments'
 import { Broadcaster, Chat, askWith } from './Chat'
 import { Db } from './Db'
+import { settleable } from '@shared/settle'
 import { SettingsStore } from './SettingsStore'
 
 type JobsError = DbError | NotFound | InvalidInput
@@ -30,6 +31,13 @@ export class Jobs extends Context.Service<
     readonly newTopic: Effect.Effect<SessionView, DbError>
     /** Marks a job finished (filing it in memory's archive) or open again. */
     readonly setStatus: (jobId: string, status: JobStatus) => Effect.Effect<void, DbError>
+    /** The open jobs that went quiet and can be finished in one go (shared/settle.ts). */
+    readonly quiet: Effect.Effect<Job[], DbError>
+    /**
+     * Finishes these jobs, those still open, in one go: their schedules end, and they are filed in
+     * memory's archive a few at a time in the background. How many it finished.
+     */
+    readonly settle: (jobIds: readonly string[]) => Effect.Effect<number, DbError>
     /** Deletes a job, its threads, its notes and archive record, and the files and agent sessions only they used. */
     readonly remove: (jobId: string) => Effect.Effect<void, DbError>
   }
@@ -179,7 +187,38 @@ export class Jobs extends Context.Service<
       })
       yield* Effect.addFinalizer(() => Effect.sync(unsubscribe))
 
-      return Jobs.of({ primary, send, newTopic, setStatus, remove })
+      const quietJobs = db.use((d) =>
+        settleable({
+          jobs: d.listJobs(),
+          threads: d.listSessions(),
+          scheduled: new Set(d.listSchedules().flatMap((s) => (s.jobId ? [s.jobId] : []))),
+          waitingIn: new Set(computer.waiting() ? [computer.waiting()!.sessionId] : []),
+          now: Date.now()
+        })
+      )
+
+      const settle = (jobIds: readonly string[]) =>
+        Effect.gen(function* () {
+          const { done, cancelled } = yield* db.use((d) => {
+            const done: string[] = []
+            let cancelled = 0
+            for (const id of new Set(jobIds)) {
+              if (d.getJob(id)?.status !== 'open') continue
+              d.setJobStatus(id, 'done')
+              cancelled += d.cancelJobSchedules(id, 'The job was finished.')
+              done.push(id)
+            }
+            return { done, cancelled }
+          })
+          if (done.length === 0) return 0
+          changed()
+          if (cancelled > 0) broadcaster.send({ type: 'schedules' })
+          // Each may take a call to the small model (a job with no summary yet): three at a time, after this answers.
+          yield* FiberMap.run(archiving, `settle:${done[0]}`, Effect.forEach(done, archive, { concurrency: 3, discard: true }))
+          return done.length
+        })
+
+      return Jobs.of({ primary, send, newTopic, setStatus, quiet: quietJobs, settle, remove })
     })
   )
 }

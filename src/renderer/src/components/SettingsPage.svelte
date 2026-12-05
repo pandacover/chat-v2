@@ -8,6 +8,9 @@
   import { fade, pop } from '@/lib/motion'
   import { app } from '@/lib/store.svelte'
   import { dimsBar, theme, type ThemePref } from '@/lib/theme.svelte'
+  import { confirmRestart } from '@/lib/confirm.svelte'
+  import SkillsSettings from './SkillsSettings.svelte'
+  import SecretsSettings from './SecretsSettings.svelte'
   import Icon, { type IconName } from './Icon.svelte'
   import ModelPicker from './ModelPicker.svelte'
   import UsageSettings from './UsageSettings.svelte'
@@ -27,13 +30,15 @@
   let scrolled = $state(false)
 
   // One tab at a time, picked from the list on the left. Missing the API key it needs, the account comes first.
-  type Tab = 'bots' | 'scheduled' | 'connections' | 'model' | 'memory' | 'voice' | 'account' | 'usage' | 'appearance' | 'about'
+  type Tab = 'bots' | 'skills' | 'scheduled' | 'connections' | 'secrets' | 'model' | 'memory' | 'voice' | 'account' | 'usage' | 'appearance' | 'about'
   const tabs: Array<{ id: Tab; label: string; icon: IconName }> = [
     { id: 'account', label: 'Account', icon: 'key' },
     { id: 'usage', label: 'Usage', icon: 'gauge' },
     { id: 'bots', label: 'Bots', icon: 'sliders' },
+    { id: 'skills', label: 'Skills', icon: 'record' },
     { id: 'scheduled', label: 'Scheduled', icon: 'clock' },
     { id: 'connections', label: 'Connections', icon: 'plug' },
+    { id: 'secrets', label: 'Secrets', icon: 'lock' },
     { id: 'model', label: 'Model', icon: 'sparkle' },
     { id: 'memory', label: 'Memory', icon: 'brain' },
     { id: 'voice', label: 'Voice', icon: 'mic' },
@@ -83,10 +88,22 @@
 
   type KeyId = 'openaiKey' | 'elevenLabsKey'
   const keyRows = $derived([
-    ...(form.auth === 'apiKey'
-      ? [{ id: 'openaiKey' as const, label: 'OpenAI', has: app.settings!.hasOpenAIKey, link: 'https://platform.openai.com/api-keys', hint: 'sk-…', use: 'Chat replies, titles and memory.' }]
-      : []),
-    { id: 'elevenLabsKey' as const, label: 'ElevenLabs', has: app.settings!.hasElevenLabsKey, link: 'https://elevenlabs.io/app/settings/api-keys', hint: 'Paste your key', use: 'Voice input and video transcripts.' }
+    {
+      id: 'openaiKey' as const,
+      label: 'OpenAI',
+      has: app.settings!.hasOpenAIKey,
+      link: 'https://platform.openai.com/api-keys',
+      hint: 'sk-…',
+      use: form.auth === 'apiKey' ? 'Chat replies, titles, memory and voice input.' : "Voice input, if your sign-in can't transcribe it (optional)."
+    },
+    {
+      id: 'elevenLabsKey' as const,
+      label: 'ElevenLabs',
+      has: app.settings!.hasElevenLabsKey,
+      link: 'https://elevenlabs.io/app/settings/api-keys',
+      hint: 'Paste your key',
+      use: form.sttProvider === 'elevenlabs' ? 'Voice input and video transcripts.' : 'Video transcripts, and voice input as a fallback.'
+    }
   ])
 
   const saveKey = async (id: KeyId) => {
@@ -259,6 +276,11 @@
     { id: 'login', label: 'ChatGPT', hint: '' },
     { id: 'apiKey', label: 'API key', hint: '' }
   ]
+  const sttProviders = [
+    { id: 'openai', label: 'OpenAI' },
+    { id: 'elevenlabs', label: 'ElevenLabs' }
+  ]
+
   const themes = [
     { id: 'light', label: 'Light' },
     { id: 'dark', label: 'Dark' },
@@ -496,12 +518,20 @@
         <BotsSettings onstatus={(s) => (status = s)} onconnections={() => show('connections')} />
       {/if}
 
+      {#if tab === 'skills'}
+        <SkillsSettings />
+      {/if}
+
       {#if tab === 'scheduled'}
         <ScheduleSettings />
       {/if}
 
       {#if tab === 'connections'}
         <McpSettings />
+      {/if}
+
+      {#if tab === 'secrets'}
+        <SecretsSettings />
       {/if}
 
       {#if tab === 'model'}
@@ -709,10 +739,21 @@
       {#if tab === 'voice'}
         <section id="settings-voice">
           <h3 class="mt-1.5 mb-1 font-display text-[22px] leading-[1.2] font-normal tracking-[-0.02em]">Voice</h3>
-          <p class="mb-5 text-fg-3">Click the mic or press {shortcut('M')} to talk. ElevenLabs Scribe transcribes it.</p>
+          <p class="mb-5 text-fg-3">
+            Click the mic or press {shortcut('M')} to talk. {form.sttProvider === 'elevenlabs' ? 'ElevenLabs Scribe transcribes it.' : `OpenAI transcribes it, on your ${form.auth === 'apiKey' ? 'API key' : 'ChatGPT sign-in'}.`}
+          </p>
           <div class="group-card">
+            <div class="srow">
+              <div class="l"><b>Transcribed by</b><span>OpenAI uses the account replies use. Video transcripts always use ElevenLabs</span></div>
+              {@render segmented(sttProviders, form.sttProvider, (v) => {
+                if (v === form.sttProvider) return
+                form.sttProvider = v as Settings['sttProvider']
+                // Each provider has its own models: the field starts from the new one's default.
+                form.sttModel = v === 'elevenlabs' ? 'scribe_v2' : 'gpt-4o-transcribe'
+              })}
+            </div>
             <label class="srow">
-              <span class="l"><b>Speech model</b><span>The ElevenLabs model that transcribes your voice</span></span>
+              <span class="l"><b>Speech model</b><span>The {form.sttProvider === 'elevenlabs' ? 'ElevenLabs' : 'OpenAI'} model that transcribes your voice</span></span>
               <input bind:value={form.sttModel} class={field} />
             </label>
             <label class="srow">
@@ -796,7 +837,7 @@
               {:else if u?.status === 'available'}
                 <button class="btn solid" onclick={() => updateAction(window.api.updates.download)}>Download</button>
               {:else if u?.status === 'downloaded' || u?.status === 'installing'}
-                <button class="btn solid" disabled={u.status === 'installing'} onclick={() => updateAction(window.api.updates.install)}>Restart to update</button>
+                <button class="btn solid" disabled={u.status === 'installing'} onclick={async () => (await confirmRestart(u.next)) && updateAction(window.api.updates.install)}>Restart to update</button>
               {/if}
             </div>
             {#if u?.notes && (u.status === 'available' || u.status === 'downloading' || u.status === 'downloaded')}

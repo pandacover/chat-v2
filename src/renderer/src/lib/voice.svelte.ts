@@ -1,12 +1,20 @@
 // Voice input, from the composer's mic. Hold the mic to talk, or click once to start and again
-// to stop; Ctrl+M (Cmd+M) toggles it, Esc cancels. ElevenLabs Scribe
-// transcribes it, and the text goes into the composer.
+// to stop; Ctrl+M (Cmd+M) toggles it, Esc cancels. OpenAI transcribes it on the app's sign-in (or
+// ElevenLabs Scribe, as Settings › Voice say; main/services/Speech.ts), and the text goes into the composer.
 //
 // On a new chat, talking opens the voice stage (`home`): the composer docks, the rest fades, and
 // the mascot takes the centre as the visualiser. In a chat the mascot takes the mic button's place.
 // Either way the mascot swells with `level` and sends out a ring on each spike (`spikes`).
 import { app } from './store.svelte'
 import { startRecording, type Recording } from './recorder'
+
+/** Whether voice input has something to transcribe with (main/services/Speech.ts tries the same, in order). */
+const canTranscribe = () => {
+  const s = app.settings
+  if (!s) return false
+  if (s.settings.sttProvider === 'elevenlabs') return s.hasElevenLabsKey
+  return (s.settings.auth === 'login' && s.chatgpt !== null) || s.hasOpenAIKey || s.hasElevenLabsKey
+}
 
 class Voice {
   phase = $state<'idle' | 'starting' | 'recording' | 'transcribing'>('idle')
@@ -43,8 +51,12 @@ class Voice {
 
   async start() {
     if (this.phase !== 'idle') return
-    if (!app.settings?.hasElevenLabsKey) {
-      app.toast('Add an ElevenLabs key in Settings to use voice input.')
+    if (!canTranscribe()) {
+      app.toast(
+        app.settings?.settings.sttProvider === 'elevenlabs'
+          ? 'Add an ElevenLabs key in Settings to use voice input.'
+          : 'Sign in with ChatGPT or add an OpenAI API key in Settings to use voice input.'
+      )
       app.settingsOpen = true
       return
     }

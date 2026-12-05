@@ -6,9 +6,12 @@
   // result, live in Settings › About.
   // It's never `disabled` while busy, only aria-disabled: a disabled button gets no hover, and the
   // popover is where the download's percentage shows.
+  import { ago } from '@/lib/time'
   import { onDestroy } from 'svelte'
   import { fade } from '@/lib/motion'
+  import { TIP_DELAY } from '@/lib/tooltip'
   import { app } from '@/lib/store.svelte'
+  import { confirmRestart } from '@/lib/confirm.svelte'
   import Icon from './Icon.svelte'
 
   const u = $derived(app.update)
@@ -20,6 +23,11 @@
     const call =
       status === 'idle' ? api.check : status === 'available' ? api.download : status === 'downloaded' ? api.install : null
     if (!call) return
+    // Restarting closes the window: asked first (lib/confirm.svelte.ts).
+    if (status === 'downloaded') {
+      hide()
+      if (!(await confirmRestart(u.next))) return
+    }
     const next = await app.attempt(() => call())
     if (next) app.update = next
   }
@@ -42,14 +50,6 @@
   const RING = 2 * Math.PI * 9
   const dash = $derived(RING * (1 - Math.min(100, Math.max(0, u?.percent ?? 0)) / 100))
 
-  /** "just now", "5 min ago", "3 h ago", or the date. */
-  const ago = (at: number) => {
-    const s = Math.round((Date.now() - at) / 1000)
-    if (s < 60) return 'just now'
-    if (s < 3600) return `${Math.round(s / 60)} min ago`
-    if (s < 86400) return `${Math.round(s / 3600)} h ago`
-    return new Date(at).toLocaleDateString()
-  }
 
   // The popover: fixed to the viewport so the sidebar's overflow can't clip it.
   let button: HTMLButtonElement | undefined = $state()
@@ -71,7 +71,7 @@
       open = true
       clearInterval(ticker)
       ticker = setInterval(() => tick++, 30_000)
-    }, 200)
+    }, TIP_DELAY)
   }
   const hide = () => {
     clearTimeout(timer)
@@ -136,7 +136,7 @@
 {#if open && u}
   <div
     role="tooltip"
-    class="glass-float fixed z-[100] rounded-[14px] px-3.5 py-3 text-[12.5px] leading-snug text-fg-2"
+    class="popover-surface fixed z-[100] rounded-[14px] px-3.5 py-3 text-[12.5px] leading-snug text-fg-2"
     style="left: {pos.left}px; bottom: {pos.bottom}px; width: {WIDTH}px"
   >
     {#key tick}
@@ -160,7 +160,7 @@
           {status === 'available'
             ? `You have ${u.current}. Click to download.`
             : status === 'downloaded'
-              ? `You have ${u.current}. Click to restart now, or it installs when you quit.`
+              ? `You have ${u.current}. Click to restart into it, or it installs when you quit.`
               : `You have ${u.current}.`}
         </div>
       {:else}

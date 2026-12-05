@@ -18,6 +18,8 @@ import { type ProgressNote, type WatchDeps, makeWatch, pauseNote } from '../agen
 import { CHECKPOINT_PREFIX } from './stuckStore'
 import { SMALL_MODEL } from '@shared/models'
 import { recallModule } from '../agent/recall'
+import { skillsHint } from '../agent/skills'
+import { matchSkills } from '@shared/skills'
 import { jobNotesBlock, noteModule } from '../agent/notes'
 import { HISTORY_NOTE, STEER_NOTE, type NameOf, type TurnPlan, continueNote, fromBotText, planTurn, transcriptText } from '../agent/history'
 import { makeRollover } from './chatRollover'
@@ -193,6 +195,11 @@ export class Chat extends Context.Service<
     readonly drain: (sessionId: string) => Effect.Effect<boolean, ChatError>
     /** Adds tool sets to every reply: for each, the factories a reply in `session` by `bot` gets. */
     readonly provideTools: (provider: (session: Session, bot: Bot) => ToolModuleFactory[]) => void
+    /**
+     * Lets a card waiting in a thread take a message typed there as its answer (services/Asks.ts):
+     * `take` returns true when it did, and the message starts no turn.
+     */
+    readonly answerMessages: (take: (sessionId: string, text: string) => boolean) => void
     /** The replies running now, each with its bot and whether a tool call is under way. */
     readonly running: () => RunningReply[]
     /** Called whenever a reply starts, ends, or starts or stops a tool call. Returns the unsubscribe. */
@@ -290,6 +297,7 @@ export class Chat extends Context.Service<
 
       // Tool sets other services add (the team tools, services/Team.ts).
       const providers: Array<(session: Session, bot: Bot) => ToolModuleFactory[]> = []
+      const answerers: Array<(sessionId: string, text: string) => boolean> = []
       /** The tool sets a reply in `session` gets from `bot`, built afresh for each reply, each call under the bot's rules. */
       const toolSets = (session: Session, bot: Bot, withMemory: boolean): ToolModuleFactory[] => {
         const gate = gateFor(bot)
@@ -558,6 +566,13 @@ export class Chat extends Context.Service<
           const jobs =
             (session.jobId || session.kind === 'primary') && partial === null ? yield* db.use((d) => jobsBlock(d.jobOfSession(session.id) ?? null, d.listJobs())) : ''
           if (jobs) prompt.unshift({ type: 'text', text: jobs })
+          // A new task that seems to fit a skill the user recorded: named in its turn, not the system
+          // prompt (agent/skills.ts). Whoever wrote it: a job's thread is handed its task by a bot.
+          const task = asked?.role === 'user' ? asked.content : null
+          if (task) {
+            const hint = yield* db.use((d) => skillsHint(matchSkills(d.listSkills(bot.id), task))).pipe(Effect.orElseSucceed(() => ''))
+            if (hint) prompt.unshift({ type: 'text', text: hint })
+          }
           // The profile as it was when this chat first asked, so the system prompt stays the same.
           const facts = settings.memoryModel ? yield* db.use((d) => d.profile(d.sessionMemoryRev(session.id))) : []
           // And the bot's playbook as it was then: refreshed when a job's thread starts, never mid-thread.
@@ -820,6 +835,8 @@ export class Chat extends Context.Service<
           yield* computer.teachDone(waiting.id, teachAnswer(input.text))
           return view(input.sessionId)
         }
+        // A question card waits here (ask_user): the message is the answer, in the user's own words.
+        if (input.text.trim() && input.attachmentIds.length === 0 && answerers.some((take) => take(input.sessionId, input.text))) return view(input.sessionId)
         // A reply still runs here: the message waits at the end, and is answered once that ends.
         const leaf = yield* db.use((d) => {
           const session = d.getSession(input.sessionId)
@@ -1010,7 +1027,11 @@ export class Chat extends Context.Service<
               const words = job?.approvesForUser ?? primary.approvesForUser
               if (!words) return null
               const reply = d.getMessage(request.owner.messageId)
-              const task = reply?.parentId ? (d.lineage(reply.parentId).findLast((m) => m.role === 'user')?.content ?? '') : ''
+              // A watch's wake carries values read from outside (main/watching.ts): never the user's words, so not the task.
+              const task = (reply?.parentId ? (d.lineage(reply.parentId).findLast((m) => m.role === 'user')?.content ?? '') : '').replace(
+                /<watched>[\s\S]*?<\/watched>/g,
+                '(values a watch read from outside, left out)'
+              )
               return { job: job ?? { title: session.title, summary: null }, words, primary, bot: d.botOf(session.id), task }
             })
             .pipe(Effect.orElseSucceed(() => null))
@@ -1050,6 +1071,7 @@ export class Chat extends Context.Service<
         queue,
         drain,
         provideTools: (provider) => void providers.push(provider),
+        answerMessages: (take) => void answerers.push(take),
         running: () => [...runningReplies.values()].map((r) => ({ ...r })),
         onActivity: (listener) => {
           activity.add(listener)

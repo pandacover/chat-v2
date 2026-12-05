@@ -7,6 +7,7 @@ import { z } from 'zod'
 import type { Step } from '@shared/steps'
 import type { BrowserApi, PageSnapshot, Reading, SearchResult } from '../services/Browser'
 import type { ToolModuleFactory } from './module'
+import { scrubSecrets, shownText, withSecrets } from './secrets'
 
 export const BROWSER_INSTRUCTIONS = `You can operate a real web browser that the user watches in a side panel. Its tools (mcp__browser__*) are deferred: load the ones you need with ToolSearch first, for example "select:mcp__browser__search,mcp__browser__read".
 - To find something out, use search, then read the best two or three results. Search snippets are not answers: never act on or explain something you only saw in a snippet. Prefer official manuals, wikis and recent guides, check which version or date a page is about (apps and games change their menus), and when sources disagree say so.
@@ -125,7 +126,9 @@ export const browserModule =
         { signal: ctx.signal }
       )
       await ctx.step({ tool: `browser_${name}`, ...outcome.step })
-      return { content: outcome.content, ...('error' in outcome ? { isError: true } : {}) }
+      // A page can echo back a secret typed into it (a field that isn't a password's): never to the model.
+      const content = outcome.content.map((b) => (b.type === 'text' ? { ...b, text: scrubSecrets(b.text) } : b))
+      return { content, ...('error' in outcome ? { isError: true } : {}) }
     }
 
     const withSnap = (label: string, effect: Effect.Effect<PageSnapshot, { message: string }>, budget = 2500) =>
@@ -188,10 +191,14 @@ export const browserModule =
       ),
       tool(
         'type',
-        'Replace the contents of a text field with text. Set submit to press Enter afterwards.',
+        'Replace the contents of a text field with text. Set submit to press Enter afterwards. Where a saved secret goes (a password, a key), write its placeholder {{secret:name}}: the real value is typed.',
         { ref: z.string().describe('The text field, by ref'), text: z.string(), submit: z.boolean().optional() },
-        (a) =>
-          run('type', withSnap(`Typed “${clip(a.text, 40)}” into ${nameOf(a.ref)}${a.submit ? ' and submitted' : ''}`, browser.type(a.ref, a.text, a.submit === true)))(),
+        (a) => {
+          // {{secret:name}} becomes the saved value only here, after the step line is made from the placeholder.
+          const typed = withSecrets(a.text)
+          if ('error' in typed) return Promise.resolve({ content: [{ type: 'text' as const, text: `Error: ${typed.error}` }], isError: true })
+          return run('type', withSnap(`Typed “${clip(shownText(a.text), 40)}” into ${nameOf(a.ref)}${a.submit ? ' and submitted' : ''}`, browser.type(a.ref, typed.text, a.submit === true)))()
+        },
         { searchHint: 'type text into a form field or search box on a web page, fill in a form' }
       ),
       tool(

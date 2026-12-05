@@ -34,6 +34,10 @@ import { Reconciler } from './services/Reconciler'
 import { Team } from './services/Team'
 import { Scheduler } from './services/Scheduler'
 import { ElevenLabs } from './services/ElevenLabs'
+import { Speech } from './services/Speech'
+import { Skills } from './services/Skills'
+import { Asks } from './services/Asks'
+import { appSettingsLayer } from './services/AppSettingsTools'
 import { videosLayer } from './services/Videos'
 import { probeVideo, videoFrames } from './video'
 import { type SecretCipher, SettingsStore } from './services/SettingsStore'
@@ -257,7 +261,9 @@ const makeRuntime = () => {
   // Sign in with ChatGPT: its tokens encrypted like API keys, the sign-in page opened in the browser.
   const chatgpt = makeChatGpt(join(root, 'chatgpt.json'), cipher, { openExternal: (url) => shell.openExternal(url), fetch: (url, init) => net.fetch(url, init) })
   const base = Layer.mergeAll(db, settings, mcp, paths, ChatGpt.layer(chatgpt))
-  const providers = Layer.mergeAll(Agent.layer(agentDeps(root, chatgpt)), ElevenLabs.layer, Attachments.layerWith(shrinkImage, probeVideo), Browser.layer(emitBrowser, (id) => webContents.fromId(id))).pipe(
+  // Voice input: OpenAI on the app's sign-in, ElevenLabs as the choice or the fallback (services/Speech.ts).
+  const speech = Speech.layer({ fetch: (url, init) => net.fetch(url, init), userAgent: `tomo/${app.getVersion()}` }).pipe(Layer.provideMerge(ElevenLabs.layer))
+  const providers = Layer.mergeAll(Agent.layer(agentDeps(root, chatgpt)), speech, Attachments.layerWith(shrinkImage, probeVideo), Browser.layer(emitBrowser, (id) => webContents.fromId(id))).pipe(
     Layer.provideMerge(base)
   )
   const computer = computerLayer.pipe(Layer.provide(base))
@@ -276,14 +282,30 @@ const makeRuntime = () => {
   // Workers: the team tools, reports and presence (services/Team.ts), over the same Chat.
   const team = Team.layer.pipe(Layer.provide(Layer.mergeAll(chat, providers, computer)), Layer.provide(Layer.succeed(Broadcaster, broadcaster)))
   // Bots' own future work (services/Scheduler.ts): the schedule tools, and the timer that runs them.
-  const scheduler = Scheduler.layer.pipe(Layer.provide(Layer.mergeAll(team, chat, providers)), Layer.provide(Layer.succeed(Broadcaster, broadcaster)))
+  // CHAT_V2_WATCH_EVERY_MS and CHAT_V2_GITHUB_API (tests only): every watch checks this often,
+  // instead of every few minutes, and GitHub's API is a local server.
+  const watchEvery = Number(process.env.CHAT_V2_WATCH_EVERY_MS)
+  const scheduler = Scheduler.layerWith({
+    ...(Number.isFinite(watchEvery) && watchEvery > 0 ? { watchEveryMs: watchEvery } : {}),
+    ...(process.env.CHAT_V2_GITHUB_API ? { githubApi: process.env.CHAT_V2_GITHUB_API } : {})
+  }).pipe(Layer.provide(Layer.mergeAll(team, chat, providers, computer)), Layer.provide(Layer.succeed(Broadcaster, broadcaster)))
   // The video tools (agent/video.ts): frames decoded in a short-lived worker view (video.ts), transcripts from Scribe.
   const videos = videosLayer({ probe: probeVideo, frames: videoFrames }).pipe(Layer.provide(Layer.mergeAll(chat, providers, computer)))
   // The daily memory review (reconciler.ts), when the app is idle.
   const reconciler = Reconciler.layer.pipe(Layer.provide(providers), Layer.provide(Layer.succeed(Broadcaster, broadcaster)))
   // The user's MCP servers as tool sets of replies (services/McpTools.ts).
   const mcpTools = mcpToolsLayer.pipe(Layer.provide(Layer.mergeAll(chat, providers, computer)))
-  return ManagedRuntime.make(Layer.mergeAll(jobs, team, scheduler, videos, mcpTools, providers, computer, usage, reconciler))
+  // Skills the user recorded (services/Skills.ts): drafted from chats, and the tools bots follow them with.
+  const skills = Skills.layer.pipe(Layer.provide(Layer.mergeAll(chat, providers)), Layer.provide(Layer.succeed(Broadcaster, broadcaster)))
+  // Cards bots wait on: a pick between options, or a secret typed privately (services/Asks.ts).
+  const asks = Asks.layer(cipher).pipe(Layer.provide(Layer.mergeAll(chat, providers)), Layer.provide(Layer.succeed(Broadcaster, broadcaster)))
+  // Tomo changing the app's settings and MCP servers when the user asks, each on their OK (services/AppSettingsTools.ts).
+  const appTools = appSettingsLayer({
+    settingsChanged: (s) => {
+      for (const win of BrowserWindow.getAllWindows()) pinWindow(win, s.alwaysOnTop)
+    }
+  }).pipe(Layer.provide(Layer.mergeAll(jobs, providers, computer)), Layer.provide(Layer.succeed(Broadcaster, broadcaster)))
+  return ManagedRuntime.make(Layer.mergeAll(jobs, team, scheduler, videos, mcpTools, skills, asks, appTools, providers, computer, usage, reconciler))
 }
 
 let runtime: ManagedRuntime.ManagedRuntime<MainServices | AppPaths, unknown> | null = null

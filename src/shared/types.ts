@@ -4,6 +4,8 @@ import type { UsageEvent, UsageShare, UsageView } from './usage'
 import type { ModuleId, Rules } from './rules'
 import type { McpCheck, McpImportResult, McpServerInput, McpServerView } from './mcp'
 import type { Schedule } from './schedules'
+import type { Skill, SkillDraft } from './skills'
+import type { Ask, AskAnswer, SecretInfo } from './asks'
 
 export type Role = 'root' | 'system' | 'user' | 'assistant'
 
@@ -416,6 +418,9 @@ export interface Settings {
   effort: Effort
   /** Replies run on a ChatGPT sign-in (the user's plan), or on an OpenAI API key. */
   auth: 'login' | 'apiKey'
+  /** Who transcribes voice input: OpenAI, on the sign-in above (or a saved API key), or ElevenLabs Scribe. */
+  sttProvider: 'openai' | 'elevenlabs'
+  /** The chosen provider's speech model. */
   sttModel: string
   sttLanguage: string
   artifactsEnabled: boolean
@@ -482,6 +487,16 @@ export type StreamEvent =
   | { type: 'bots' }
   /** Schedules changed: one was made, ran, ended or was cancelled. */
   | { type: 'schedules' }
+  /** Skills changed: one was saved, edited, deleted or used. */
+  | { type: 'skills' }
+  /** What bots ask the user and wait on (choice and secret cards) changed: the whole list. */
+  | { type: 'asks'; asks: Ask[] }
+  /** A secret was saved or deleted: reload the list (never values). */
+  | { type: 'secrets' }
+  /** Tomo changed a setting kept in the window (agent/appSettings.ts): apply it. */
+  | { type: 'appearance'; theme?: 'system' | 'light' | 'dark'; textSize?: 'compact' | 'default' | 'large' }
+  /** Tomo changed a saved setting or an MCP server: read them again. */
+  | { type: 'settings' }
   /** A thread changed outside a reply the window started: a bot posted, or a bot's reply began. */
   | { type: 'thread'; sessionId: string }
   /** What every bot is doing now. */
@@ -560,6 +575,8 @@ export interface Api {
     setPrimary(id: string): Promise<Bot[]>
     /** Approvals everywhere go to the user again: the primary stops answering them for the user. */
     stopApproving(): Promise<Bot[]>
+    /** Tomo approves for the user everywhere, by these words (null: off). */
+    approve(words: string | null): Promise<Bot[]>
     presence(): Promise<Record<string, Presence>>
   }
   jobs: {
@@ -577,12 +594,32 @@ export interface Api {
     remove(id: string): Promise<void>
     /** Approvals on the job go to the user again, not Tomo. */
     stopApproving(id: string): Promise<void>
+    /** Tomo approves for the user on this job, by these words (null: off). */
+    approve(id: string, words: string | null): Promise<void>
+    /** Finishes these jobs (those still open) in one go: how many it finished. */
+    settle(ids: string[]): Promise<number>
   }
   /** Bots' schedules (their own future work): listed, and cancelled by the user. */
   schedules: {
     /** The active ones, soonest first (every one, ended ones after, with `all`); a job's only when given. */
     list(filter?: { jobId?: string; all?: boolean }): Promise<Schedule[]>
     cancel(id: string): Promise<Schedule | null>
+  }
+  /** Skills the user recorded (shared/skills.ts): drafted from a chat, reviewed, saved. */
+  skills: {
+    list(): Promise<Skill[]>
+    /** A draft from what came after `fromMessageId` in the chat (null: all of it); nothing is saved. */
+    draft(input: { sessionId: string; fromMessageId: string | null; note?: string | null }): Promise<SkillDraft>
+    save(draft: SkillDraft): Promise<Skill>
+    remove(id: string): Promise<void>
+  }
+  /** Cards bots wait on (shared/asks.ts), and the secrets typed into them. */
+  asks: {
+    list(): Promise<Ask[]>
+    /** False when the card no longer waits. */
+    answer(id: string, answer: AskAnswer): Promise<boolean>
+    secrets(): Promise<SecretInfo[]>
+    removeSecret(name: string): Promise<void>
   }
   memory: {
     get(): Promise<MemoryView>

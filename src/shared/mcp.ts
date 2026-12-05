@@ -96,7 +96,7 @@ export interface McpImportResult {
 export const MCP_LIMITS = { servers: 50, pairs: 50, note: 400, value: 8000, args: 100 } as const
 
 /** Names the app's own tool sets use, and the agent runtime's. */
-export const RESERVED_MCP_NAMES: ReadonlySet<string> = new Set(['browser', 'computer', 'memory', 'notes', 'team', 'video', 'claude', 'ide', 'tomo', 'mcp'])
+export const RESERVED_MCP_NAMES: ReadonlySet<string> = new Set(['browser', 'computer', 'memory', 'notes', 'team', 'video', 'schedule', 'skills', 'ask', 'app', 'claude', 'ide', 'tomo', 'mcp'])
 
 const NAME = /^[a-z0-9][a-z0-9_-]{0,31}$/
 
