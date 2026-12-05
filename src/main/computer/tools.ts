@@ -5,6 +5,7 @@ import type { ComputerDoing } from '@shared/computer'
 import type { Step } from '@shared/steps'
 import { ControlError, type Control, centre, whenAborted } from './control'
 import type { Interaction, Owner } from './interaction'
+import { scrubSecrets, shownText, withSecrets } from '../agent/secrets'
 import type { FocusedControl, ScreenRect, Screenshot, UiElement, WindowInfo } from './platform/types'
 
 type CallToolResult = Awaited<ReturnType<Parameters<typeof tool>[3]>>
@@ -500,29 +501,36 @@ const allToolDefs = (d: ToolDeps) => {
 
     tool(
       'type_text',
-      "Type text in the active app. Without element, it's typed at the cursor of the focused field (added to what's there). With an element id of a text field, the field's text is replaced; other elements get it typed at their cursor. Set submit to press Enter afterwards. Answers with a screenshot taken just after and, where it can be read, the control that has focus.",
+      "Type text in the active app. Without element, it's typed at the cursor of the focused field (added to what's there). With an element id of a text field, the field's text is replaced; other elements get it typed at their cursor. Set submit to press Enter afterwards. Where a saved secret goes (a password, a key), write its placeholder {{secret:name}}: the real value is typed. Answers with a screenshot taken just after and, where it can be read, the control that has focus.",
       { text: z.string(), element: z.number().int().optional(), submit: z.boolean().optional(), screenshot: look },
-      (a) =>
-        run(
+      (a) => {
+        // {{secret:name}} becomes the saved value only here: the step line and the overlay show the name.
+        const typed = withSecrets(a.text)
+        if ('error' in typed) return Promise.resolve(text(typed.error, true))
+        const value = typed.text
+        return run(
           'type_text',
           'Type',
-          clip(a.text, 48) + (a.element != null ? ` → ${describe(a.element)}` : ''),
+          clip(shownText(a.text), 48) + (a.element != null ? ` → ${describe(a.element)}` : ''),
           Effect.gen(function* () {
             let how = 'typed'
             if (a.element != null) {
-              how = yield* d.control.setValue(a.element, a.text)
+              how = yield* d.control.setValue(a.element, value)
               // A value set through UI Automation doesn't move focus: put it in the field before Enter.
               if (a.submit && how === 'set') {
                 const c = centre(yield* d.control.elementRect(a.element))
                 yield* d.control.click(c.x, c.y, 'left', 1)
               }
-            } else yield* d.control.type(a.text)
+            } else yield* d.control.type(value)
             if (a.submit) yield* d.control.keys('enter')
             const did = how === 'set' || how === 'replaced' ? "Replaced the field's text" : 'Typed'
-            return yield* after(a.submit ? `${did} and pressed Enter.` : `${did}.`, { look: a.screenshot, focus: true })
+            const r = yield* after(a.submit ? `${did} and pressed Enter.` : `${did}.`, { look: a.screenshot, focus: true })
+            // The focused control's value can echo the secret back: never to the model.
+            return { ...r, content: r.content.map((b) => (b.type === 'text' ? { ...b, text: scrubSecrets(b.text) } : b)) }
           }),
           { acting: true }
-        ),
+        )
+      },
       { searchHint: 'type text keyboard enter write into field input desktop app' }
     ),
 

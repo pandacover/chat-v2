@@ -6,6 +6,7 @@
   // result, live in Settings › About.
   // It's never `disabled` while busy, only aria-disabled: a disabled button gets no hover, and the
   // popover is where the download's percentage shows.
+  import { ago } from '@/lib/time'
   import { onDestroy } from 'svelte'
   import { fade } from '@/lib/motion'
   import { TIP_DELAY } from '@/lib/tooltip'
@@ -49,14 +50,6 @@
   const RING = 2 * Math.PI * 9
   const dash = $derived(RING * (1 - Math.min(100, Math.max(0, u?.percent ?? 0)) / 100))
 
-  /** "just now", "5 min ago", "3 h ago", or the date. */
-  const ago = (at: number) => {
-    const s = Math.round((Date.now() - at) / 1000)
-    if (s < 60) return 'just now'
-    if (s < 3600) return `${Math.round(s / 60)} min ago`
-    if (s < 86400) return `${Math.round(s / 3600)} h ago`
-    return new Date(at).toLocaleDateString()
-  }
 
   // The popover: fixed to the viewport so the sidebar's overflow can't clip it.
   let button: HTMLButtonElement | undefined = $state()

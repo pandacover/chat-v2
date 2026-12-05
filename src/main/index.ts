@@ -36,6 +36,7 @@ import { Scheduler } from './services/Scheduler'
 import { ElevenLabs } from './services/ElevenLabs'
 import { Speech } from './services/Speech'
 import { Skills } from './services/Skills'
+import { Asks } from './services/Asks'
 import { videosLayer } from './services/Videos'
 import { probeVideo, videoFrames } from './video'
 import { type SecretCipher, SettingsStore } from './services/SettingsStore'
@@ -289,7 +290,9 @@ const makeRuntime = () => {
   const mcpTools = mcpToolsLayer.pipe(Layer.provide(Layer.mergeAll(chat, providers, computer)))
   // Skills the user recorded (services/Skills.ts): drafted from chats, and the tools bots follow them with.
   const skills = Skills.layer.pipe(Layer.provide(Layer.mergeAll(chat, providers)), Layer.provide(Layer.succeed(Broadcaster, broadcaster)))
-  return ManagedRuntime.make(Layer.mergeAll(jobs, team, scheduler, videos, mcpTools, skills, providers, computer, usage, reconciler))
+  // Cards bots wait on: a pick between options, or a secret typed privately (services/Asks.ts).
+  const asks = Asks.layer(cipher).pipe(Layer.provide(Layer.mergeAll(chat, providers)), Layer.provide(Layer.succeed(Broadcaster, broadcaster)))
+  return ManagedRuntime.make(Layer.mergeAll(jobs, team, scheduler, videos, mcpTools, skills, asks, providers, computer, usage, reconciler))
 }
 
 let runtime: ManagedRuntime.ManagedRuntime<MainServices | AppPaths, unknown> | null = null

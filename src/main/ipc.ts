@@ -21,6 +21,8 @@ import { isSensitive } from './memory'
 import { ElevenLabs } from './services/ElevenLabs'
 import { Speech } from './services/Speech'
 import { Skills } from './services/Skills'
+import { Asks } from './services/Asks'
+import type { AskAnswer } from '@shared/asks'
 import type { SkillDraft } from '@shared/skills'
 import { Jobs } from './services/Jobs'
 import { EFFORTS, SettingsStore } from './services/SettingsStore'
@@ -33,7 +35,7 @@ import { Reconciler } from './services/Reconciler'
 import { Team } from './services/Team'
 import { Scheduler } from './services/Scheduler'
 
-export type MainServices = Db | ChatGpt | Chat | Jobs | Team | Scheduler | Attachments | SettingsStore | McpStore | Agent | ElevenLabs | Speech | Skills | Browser | ComputerUse | Usage | Reconciler
+export type MainServices = Db | ChatGpt | Chat | Jobs | Team | Scheduler | Attachments | SettingsStore | McpStore | Agent | ElevenLabs | Speech | Skills | Asks | Browser | ComputerUse | Usage | Reconciler
 
 /** A change to a bot from Settings: blank instructions or an unknown model or effort are refused rather than saved. */
 const botPatch = (v: unknown): BotPatch => {
@@ -82,6 +84,16 @@ type Handler = (...args: any[]) => Effect.Effect<unknown, { readonly _tag: strin
 
 /** What the composer's approval switch sends: words to approve by, or null for off. */
 const approverWords = (v: unknown): string | null => (typeof v === 'string' && v.trim() ? v.trim().slice(0, 1500) : null)
+
+/** An answer to a card, as the window sent it: only the fields of its kind. */
+const askAnswer = (v: unknown): AskAnswer => {
+  const a = (v && typeof v === 'object' ? v : {}) as Record<string, unknown>
+  if (a.kind === 'chose')
+    return { kind: 'chose', labels: Array.isArray(a.labels) ? a.labels.filter((l): l is string => typeof l === 'string').slice(0, 10) : [], ...(typeof a.note === 'string' ? { note: a.note } : {}) }
+  if (a.kind === 'said') return { kind: 'said', text: typeof a.text === 'string' ? a.text : '' }
+  if (a.kind === 'secret') return { kind: 'secret', value: typeof a.value === 'string' ? a.value : '' }
+  return { kind: 'declined' }
+}
 
 const str = (v: unknown, name: string): string => {
   if (typeof v !== 'string') throw new TypeError(`${name} must be a string`)
@@ -271,6 +283,11 @@ const handlers: Record<string, Handler> = {
     return Skills.use((s) => s.save(clean))
   },
   'skills:remove': (id) => Skills.use((s) => s.remove(str(id, 'id'))),
+
+  'asks:list': () => Asks.use((a) => Effect.sync(a.list)),
+  'asks:answer': (id, answer) => Asks.use((a) => a.answer(str(id, 'id'), askAnswer(answer))),
+  'asks:secrets': () => Asks.use((a) => Effect.sync(a.secrets)),
+  'asks:removeSecret': (name) => Asks.use((a) => a.removeSecret(str(name, 'name'))),
 
   'memory:get': () => memoryView,
   'memory:add': (fact) => editMemory((d) => d.changeMemory({ add: [typedFact(fact)], update: [], remove: [] }, { kind: 'edited' })),

@@ -258,7 +258,14 @@
         {/if}
         <span class="min-w-0 flex-1 truncate text-left">{e.title}</span>
         {#if need === 'waiting'}
-          {@const label = app.computerWait?.kind === 'teach' ? 'A step waits for you' : NEED_LABELS.waiting}
+          {@const asked = app.asks.find((x) => app.sessions.find((t) => t.id === x.sessionId)?.jobId === e.job.id)}
+          {@const label = asked
+            ? asked.kind === 'secret'
+              ? `Asks you for ${asked.label}`
+              : 'A question waits for you'
+            : app.computerWait?.kind === 'teach'
+              ? 'A step waits for you'
+              : NEED_LABELS.waiting}
           <span class="size-2 shrink-0 rounded-full bg-danger" role="status" aria-label={label} use:tip={label} data-wait-badge></span>
         {:else if need === 'paused' || need === 'failed'}
           <span class="grid shrink-0 place-items-center {need === 'failed' ? 'text-danger' : 'text-fg-3'}" role="status" aria-label={NEED_LABELS[need]} use:tip={need === 'failed' ? 'The last reply failed' : 'Paused: waiting for you to continue'}>

@@ -31,7 +31,7 @@ export const sections = (list: Entry[] = entries()): Sections<Entry> & { needs: 
     entries: list,
     threads: app.sessions,
     openId: app.view?.session.id ?? null,
-    waitingIn: app.computerWait?.sessionId ?? null,
+    waitingIn: [...(app.computerWait ? [app.computerWait.sessionId] : []), ...app.asks.map((x) => x.sessionId)],
     draftAt: (key) => app.drafts.get(key)?.at,
     // A minute's clock: a quiet job moves to Settled once its hour is up, without anything else changing.
     now: app.minute

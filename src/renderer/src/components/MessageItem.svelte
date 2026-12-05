@@ -6,6 +6,7 @@
   import { splitSteps, type Step } from '@shared/steps'
   import { stopShortcutLabel } from '@shared/computer'
   import { isMac } from '@/lib/keys'
+  import AskCard from './AskCard.svelte'
   import ComputerWaitCard from './ComputerWaitCard.svelte'
   import LimitPause from './LimitPause.svelte'
   import { meter } from '@/lib/meter.svelte'
@@ -70,6 +71,8 @@
   const busy = $derived(app.streaming)
   /** What computer use waits on in this reply. */
   const wait = $derived(app.computerWait?.messageId === message.id ? app.computerWait : null)
+  /** A card this reply's bot waits on: a choice, or a secret (AskCard). */
+  const asked = $derived(app.askIn(message.id))
   // The Stop shortcut works while another app covers the chat; say so while a computer reply runs.
   // Tomo's own conversation never uses the computer: that work runs in a job's thread.
   const computerRun = $derived(streaming && !primary && app.chat.computerEnabled && app.computerSupported)
@@ -361,7 +364,9 @@
       </div>
     {/if}
 
-    {#if shownWait}
+    {#if asked}
+      <div class="mt-1"><AskCard ask={asked} focus /></div>
+    {:else if shownWait}
       <ComputerWaitCard wait={shownWait} held={waitHeld} />
     {:else if placeholder}
       <StepList steps={[]} live running {doing} {browsing} />

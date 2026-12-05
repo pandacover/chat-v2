@@ -10,6 +10,7 @@
   import { dimsBar, theme, type ThemePref } from '@/lib/theme.svelte'
   import { confirmRestart } from '@/lib/confirm.svelte'
   import SkillsSettings from './SkillsSettings.svelte'
+  import SecretsSettings from './SecretsSettings.svelte'
   import Icon, { type IconName } from './Icon.svelte'
   import ModelPicker from './ModelPicker.svelte'
   import UsageSettings from './UsageSettings.svelte'
@@ -29,7 +30,7 @@
   let scrolled = $state(false)
 
   // One tab at a time, picked from the list on the left. Missing the API key it needs, the account comes first.
-  type Tab = 'bots' | 'skills' | 'scheduled' | 'connections' | 'model' | 'memory' | 'voice' | 'account' | 'usage' | 'appearance' | 'about'
+  type Tab = 'bots' | 'skills' | 'scheduled' | 'connections' | 'secrets' | 'model' | 'memory' | 'voice' | 'account' | 'usage' | 'appearance' | 'about'
   const tabs: Array<{ id: Tab; label: string; icon: IconName }> = [
     { id: 'account', label: 'Account', icon: 'key' },
     { id: 'usage', label: 'Usage', icon: 'gauge' },
@@ -37,6 +38,7 @@
     { id: 'skills', label: 'Skills', icon: 'record' },
     { id: 'scheduled', label: 'Scheduled', icon: 'clock' },
     { id: 'connections', label: 'Connections', icon: 'plug' },
+    { id: 'secrets', label: 'Secrets', icon: 'lock' },
     { id: 'model', label: 'Model', icon: 'sparkle' },
     { id: 'memory', label: 'Memory', icon: 'brain' },
     { id: 'voice', label: 'Voice', icon: 'mic' },
@@ -526,6 +528,10 @@
 
       {#if tab === 'connections'}
         <McpSettings />
+      {/if}
+
+      {#if tab === 'secrets'}
+        <SecretsSettings />
       {/if}
 
       {#if tab === 'model'}

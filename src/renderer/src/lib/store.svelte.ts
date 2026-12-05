@@ -6,6 +6,7 @@ import type { UpdateState } from '@shared/types'
 import type { McpServerInput, McpServerView } from '@shared/mcp'
 import type { Schedule } from '@shared/schedules'
 import type { Skill, SkillDraft } from '@shared/skills'
+import type { Ask, AskAnswer, SecretInfo } from '@shared/asks'
 import type {
   Attachment,
   Bot,
@@ -153,6 +154,10 @@ class AppState {
   schedules = $state<Schedule[]>([])
   /** Skills the user recorded and saved (Settings › Skills). */
   skills = $state<Skill[]>([])
+  /** Cards bots wait on: a pick between options, or a secret (shared/asks.ts). Oldest first. */
+  asks = $state<Ask[]>([])
+  /** The secrets typed into those cards, by name (never values): Settings › Secrets. */
+  secrets = $state<SecretInfo[]>([])
   /**
    * Recording a skill: in which chat (null: a new chat, bound when it becomes one), after which
    * message (null: from its start). Only on this device, until it is saved or dropped.
@@ -579,6 +584,7 @@ class AppState {
     api.updates.onEvent((s) => (this.update = s))
     void api.computer.supported().then((on) => (this.computerSupported = on))
     void api.computer.waiting().then((w) => (this.computerWait = w))
+    void api.asks.list().then((a) => (this.asks = a)).catch(() => {})
     void api.updates.get().then((s) => (this.update = s))
     void api.bots.presence().then((p) => (this.presence = p)).catch(() => {})
     addEventListener('beforeunload', () => this.saveDrafts())
@@ -646,6 +652,29 @@ class AppState {
       () => void this.loadMcp()
     )
     return servers.ok
+  }
+
+  /** The card waiting in reply `messageId`, if any. */
+  askIn(messageId: string) {
+    return this.asks.find((a) => a.messageId === messageId) ?? null
+  }
+
+  /** Answers a card; the list comes back by event. False when it had already gone (answered elsewhere, or the reply stopped). */
+  async answerAsk(id: string, answer: AskAnswer) {
+    const ok = await this.attempt(() => api.asks.answer(id, answer))
+    if (ok === false) this.asks = this.asks.filter((a) => a.id !== id)
+    return ok === true
+  }
+
+  async loadSecrets() {
+    const list = await this.attempt(() => api.asks.secrets())
+    if (list) this.secrets = list
+  }
+
+  async removeSecret(name: string) {
+    this.secrets = this.secrets.filter((s) => s.name !== name)
+    await this.attempt(() => api.asks.removeSecret(name))
+    void this.loadSecrets()
   }
 
   async loadSkills() {
@@ -1576,6 +1605,14 @@ class AppState {
     }
     if (e.type === 'skills') {
       void this.loadSkills()
+      return
+    }
+    if (e.type === 'asks') {
+      this.asks = e.asks
+      return
+    }
+    if (e.type === 'secrets') {
+      void this.loadSecrets()
       return
     }
     if (e.type === 'jobs') {

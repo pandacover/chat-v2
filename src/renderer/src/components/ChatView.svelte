@@ -8,6 +8,7 @@
   import { clock, voice } from '@/lib/voice.svelte'
   import type { PathNode } from '@shared/types'
   import Composer from './Composer.svelte'
+  import AskCard from './AskCard.svelte'
   import ComputerWaitCard from './ComputerWaitCard.svelte'
   import JobBar from './JobBar.svelte'
   import Mascot from './Mascot.svelte'
@@ -78,6 +79,18 @@
     if (w.kind === 'approval' || (w.kind === 'teach' && app.isPrimary)) return w
     return null
   })
+  /**
+   * A bot's card waiting in a thread that isn't open (a job's thread while you talk to Tomo, or
+   * another job's): it shows above the composer too, saying where it is from, so it can be
+   * answered without going there. The oldest first, one at a time.
+   */
+  const askElsewhere = $derived(app.asks.find((a) => !view?.path.some((n) => n.message.id === a.messageId)) ?? null)
+  const askFrom = $derived.by(() => {
+    const s = askElsewhere ? app.sessions.find((x) => x.id === askElsewhere.sessionId) : undefined
+    return s ? { id: s.id, label: `“${s.title}”` } : null
+  })
+  /** A secret card waits in the open thread: the composer says to type it there, not here. */
+  const secretHere = $derived(app.asks.some((a) => a.kind === 'secret' && view?.path.some((n) => n.message.id === a.messageId)))
   const elsewhereFrom = $derived.by(() => {
     const s = elsewhere ? app.sessions.find((x) => x.id === elsewhere.sessionId) : undefined
     if (!s) return null
@@ -363,6 +376,16 @@
     bind:clientHeight={dockH}
     class="z-[3] mx-auto w-full max-w-[824px] shrink-0 px-8 {empty ? 'relative' : 'absolute inset-x-0 bottom-0'} {empty && !stage ? '' : 'pb-[18px]'}"
   >
+    {#if askElsewhere && !elsewhere}
+      <div class="mb-2.5" data-ask-elsewhere>
+        {#if askFrom}
+          <button class="mb-1.5 inline-flex max-w-full items-center gap-1 px-1 text-[12.5px] text-fg-3 transition-colors hover:text-fg" onclick={() => app.open(askFrom.id)}>
+            <span class="truncate">From {askFrom.label}</span><Icon name="chevronRight" size={12} class="shrink-0" />
+          </button>
+        {/if}
+        {#key askElsewhere.id}<AskCard ask={askElsewhere} />{/key}
+      </div>
+    {/if}
     {#if elsewhere}
       <div class="mb-2.5" data-approval-elsewhere>
         {#if elsewhereFrom}
@@ -377,7 +400,7 @@
       bind:this={composer}
       tall={empty && !stage}
       inChat={!homeVoice}
-      placeholder={empty ? 'Ask anything' : 'Reply'}
+      placeholder={secretHere ? 'Type the secret in the private card above, not here' : empty ? 'Ask anything' : 'Reply'}
       {model}
       onmodel={(id) => app.updateSession({ model: id })}
     />

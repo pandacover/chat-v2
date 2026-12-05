@@ -51,6 +51,12 @@ const api: Api = {
     save: (draft) => call('skills:save', draft),
     remove: (id) => call('skills:remove', id)
   },
+  asks: {
+    list: () => call('asks:list'),
+    answer: (id, answer) => call('asks:answer', id, answer),
+    secrets: () => call('asks:secrets'),
+    removeSecret: (name) => call('asks:removeSecret', name)
+  },
   schedules: {
     list: (filter) => call('schedules:list', filter),
     cancel: (id) => call('schedules:cancel', id)

@@ -26,8 +26,8 @@ export interface SectionInput<E extends SectionEntry> {
   threads: readonly ListedSession[]
   /** The thread open now: the user is looking at it, so it is never unread. */
   openId: string | null
-  /** The thread an approval or a Show-me step waits in, if any. */
-  waitingIn: string | null
+  /** The threads an approval, a Show-me step or a bot's question card waits in. */
+  waitingIn: string | readonly string[] | null
   /** When each draft was last edited. */
   draftAt?: (key: string) => number | undefined
   /** The time now, which decides whether a quiet job has been quiet long enough to settle. */
@@ -49,8 +49,8 @@ export const unread = (s: ListedSession, openId: string | null = null) =>
  * Why a job needs the user, or null. A finished job needs them only for a draft or an approval:
  * marking it finished deals with the rest.
  */
-export const needOf = (e: SectionEntry, threads: readonly ListedSession[], openId: string | null, waitingJob: string | null): Need | null => {
-  if (waitingJob === e.job.id) return 'waiting'
+export const needOf = (e: SectionEntry, threads: readonly ListedSession[], openId: string | null, waitingJobs: string | ReadonlySet<string> | null): Need | null => {
+  if (typeof waitingJobs === 'string' ? waitingJobs === e.job.id : waitingJobs?.has(e.job.id)) return 'waiting'
   if (e.draft) return 'draft'
   if (e.job.status !== 'open') return null
   if (threads.some((t) => t.state.lastReply === 'paused' || t.state.limitPaused)) return 'paused'
@@ -71,7 +71,8 @@ export const sectionsOf = <E extends SectionEntry>(input: SectionInput<E>): Sect
     if (list) list.push(t)
     else byJob.set(t.jobId, [t])
   }
-  const waitingJob = input.waitingIn ? (input.threads.find((t) => t.id === input.waitingIn)?.jobId ?? null) : null
+  const waitingIds = input.waitingIn === null ? [] : typeof input.waitingIn === 'string' ? [input.waitingIn] : input.waitingIn
+  const waitingJob = new Set(waitingIds.map((id) => input.threads.find((t) => t.id === id)?.jobId).filter((j): j is string => !!j))
   const out: Sections<E> = { pinned: [], main: [], working: [], settled: [] }
   const needs = new Map<string, Need>()
   for (const e of input.entries) {

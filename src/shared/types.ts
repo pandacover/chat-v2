@@ -5,6 +5,7 @@ import type { ModuleId, Rules } from './rules'
 import type { McpCheck, McpImportResult, McpServerInput, McpServerView } from './mcp'
 import type { Schedule } from './schedules'
 import type { Skill, SkillDraft } from './skills'
+import type { Ask, AskAnswer, SecretInfo } from './asks'
 
 export type Role = 'root' | 'system' | 'user' | 'assistant'
 
@@ -488,6 +489,10 @@ export type StreamEvent =
   | { type: 'schedules' }
   /** Skills changed: one was saved, edited, deleted or used. */
   | { type: 'skills' }
+  /** What bots ask the user and wait on (choice and secret cards) changed: the whole list. */
+  | { type: 'asks'; asks: Ask[] }
+  /** A secret was saved or deleted: reload the list (never values). */
+  | { type: 'secrets' }
   /** A thread changed outside a reply the window started: a bot posted, or a bot's reply began. */
   | { type: 'thread'; sessionId: string }
   /** What every bot is doing now. */
@@ -601,6 +606,14 @@ export interface Api {
     draft(input: { sessionId: string; fromMessageId: string | null; note?: string | null }): Promise<SkillDraft>
     save(draft: SkillDraft): Promise<Skill>
     remove(id: string): Promise<void>
+  }
+  /** Cards bots wait on (shared/asks.ts), and the secrets typed into them. */
+  asks: {
+    list(): Promise<Ask[]>
+    /** False when the card no longer waits. */
+    answer(id: string, answer: AskAnswer): Promise<boolean>
+    secrets(): Promise<SecretInfo[]>
+    removeSecret(name: string): Promise<void>
   }
   memory: {
     get(): Promise<MemoryView>
