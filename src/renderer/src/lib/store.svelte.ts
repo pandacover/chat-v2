@@ -119,6 +119,13 @@ const draftTitle = (text: string) => {
 /** Cleans up the "Error invoking remote method" noise Electron sometimes adds. */
 const describe = (e: unknown) => (e instanceof Error ? e.message : String(e)).replace(/^Error invoking remote method '[^']+': (Error: )?/, '')
 
+
+/**
+ * The words Tomo approves by when the user turns approving on with the composer's switch (rather
+ * than saying it in words to Tomo): what the task needs, nothing risky (main/agent/deputy.ts).
+ */
+export const SWITCH_WORDS = 'Approve what my bots need to do the tasks I give them. Ask me about anything risky or outside the task.'
+
 class AppState {
   /** Every thread but the primary's conversation, each with where it stands (running, unread…). */
   sessions = $state<ListedSession[]>([])
@@ -646,6 +653,17 @@ class AppState {
     if (list) this.skills = list
   }
 
+  /** The actions taken in the recorded part of the open chat so far (its step lines). */
+  get recordedActions() {
+    const r = this.recording
+    const path = this.view?.path
+    if (!r || !path || !this.recordingHere) return 0
+    const at = r.fromMessageId ? path.findIndex((n) => n.message.id === r.fromMessageId) : -1
+    let n = 0
+    for (const node of path.slice(at + 1)) if (node.message.role === 'assistant') n += node.message.content.match(/^::step /gm)?.length ?? 0
+    return n
+  }
+
   /** Whether the open chat is the one being recorded. */
   get recordingHere() {
     const r = this.recording
@@ -863,6 +881,38 @@ class AppState {
       () => api.jobs.stopApproving(id),
       () => void this.refreshJobs(),
       () => void this.refreshJobs()
+    )
+  }
+
+  /** The composer's switch, turned on: Tomo answers this job's approvals by the switch's words. */
+  async approveOnJob(id: string) {
+    await this.optimistic(
+      `job-approver:${id}`,
+      () => this.patchJob(id, 'approvesForUser', SWITCH_WORDS),
+      () => api.jobs.approve(id, SWITCH_WORDS),
+      () => void this.refreshJobs(),
+      () => void this.refreshJobs()
+    )
+  }
+
+  /** The composer's switch, turned on outside a job: Tomo answers approvals everywhere, new jobs and threads too. */
+  async approveEverywhere() {
+    const primary = this.primaryBot
+    if (!primary) return
+    await this.optimistic(
+      `bot-approver`,
+      () => {
+        const at = this.bots.findIndex((b) => b.id === primary.id)
+        const was = this.bots[at]?.approvesForUser ?? null
+        if (at >= 0) this.bots[at]!.approvesForUser = SWITCH_WORDS
+        return () => {
+          const now = this.bots.findIndex((b) => b.id === primary.id)
+          if (now >= 0) this.bots[now]!.approvesForUser = was
+        }
+      },
+      () => api.bots.approve(SWITCH_WORDS),
+      (list) => (this.bots = list),
+      () => void this.loadBots()
     )
   }
 

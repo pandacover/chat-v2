@@ -4,7 +4,7 @@
   import { stopShortcutLabel } from '@shared/computer'
   import type { Attachment } from '@shared/types'
   import { isMac, modKey, shortcut } from '@/lib/keys'
-  import { fade, pop } from '@/lib/motion'
+  import { fade, pop, slide } from '@/lib/motion'
   import { app } from '@/lib/store.svelte'
   import { clock, voice } from '@/lib/voice.svelte'
   import { applyEdit, listEditing } from '@/lib/textarea'
@@ -13,6 +13,9 @@
   import Mascot from './Mascot.svelte'
   import ModelPicker from './ModelPicker.svelte'
   import PointButton from './PointButton.svelte'
+  import ApprovalToggle from './ApprovalToggle.svelte'
+  import ComposerAddMenu from './ComposerAddMenu.svelte'
+  import RecordingStrip from './RecordingStrip.svelte'
   import { openSettingsAt } from '@/lib/settingsNav'
 
   let {
@@ -71,20 +74,6 @@
   )
   const stopping = $derived(busy && !answering && !sendsWhileBusy)
 
-  // Tomo approving for the user (main/agent/deputy.ts): where the deputy would answer this chat's
-  // approvals, as services/Chat.ts decides it: the job's words first, else the primary's for
-  // everything (Tomo's own chat and new chats included).
-  const approvalJob = $derived(app.view?.session.jobId ? (app.jobs.find((j) => j.id === app.view!.session.jobId) ?? null) : null)
-  const approverWords = $derived(approvalJob?.approvesForUser ?? app.primaryBot?.approvesForUser ?? null)
-  const approverOnJob = $derived(!!approvalJob?.approvesForUser)
-  const approverName = $derived(app.primaryBot?.name ?? 'Tomo')
-  const approverTip = $derived(
-    approverWords
-      ? `${approverName} approves for you ${approverOnJob ? 'on this job' : 'everywhere'}. You said: “${approverWords}”. It approves what that and the task cover; anything else, and anything irreversible, still asks you.`
-      : ''
-  )
-  const stopApproving = () =>
-    void (approverOnJob && approvalJob ? app.stopApproving(approvalJob.id) : app.stopApprovingEverywhere())
 
   export const focus = () => textarea?.focus()
 
@@ -285,7 +274,10 @@
   </div>
 {/if}
 
-<div class="composer relative z-0 w-full rounded-[20px] text-left transition-shadow duration-200" class:focused>
+<div class="composer @container relative z-0 w-full rounded-[20px] text-left transition-shadow duration-200" class:focused>
+  {#if app.recordingHere || app.draftingSkill}
+    <div transition:slide={{ duration: 200 }}><RecordingStrip /></div>
+  {/if}
   {#if app.draftAttachments.length > 0 || uploading > 0}
     <div class="flex flex-wrap items-center gap-1.5 px-3 pt-3">
       {#each app.draftAttachments as a (a.id)}<AttachmentChip attachment={a} onremove={() => removeAttachment(a)} />{/each}
@@ -342,39 +334,15 @@
         void addFiles([...(input.files ?? [])]).then(() => (input.value = ''))
       }}
     />
-    <button class="icon-btn size-8" use:tip={'Attach files'} onclick={() => fileInput?.click()}><Icon name="paperclip" size={16} /></button>
-    {#if app.recordingHere || app.draftingSkill}
-      <!-- Recording a skill (shared/skills.ts): what is said and done from here on, until Save. -->
-      <span class="recorder" data-recording transition:fade={{ duration: 140 }}>
-        {#if app.draftingSkill}
-          <span class="thinking px-1">Drafting skill…</span>
-        {:else}
-          <i class="rec-dot" aria-hidden="true"></i>
-          <span class="hidden @[640px]:inline" use:tip={'Recording what is asked and done here. Save it as a skill bots can follow for similar tasks.'}>Recording</span>
-          <button class="recorder-btn" data-recording-save use:tip={'Stop and draft a skill from it'} onclick={() => void app.finishRecording()}>Save as skill</button>
-          <button class="recorder-x" aria-label="Stop recording" data-recording-cancel use:tip={'Stop recording, save nothing'} onclick={() => app.cancelRecording()}><Icon name="x" size={12} /></button>
-        {/if}
-      </span>
-    {:else}
-      <button class="icon-btn size-8" data-record use:tip={'Record steps as a skill'} onclick={() => app.startRecording()}><Icon name="record" size={16} /></button>
-    {/if}
-
-    <!-- What the chat's bot can use: its tools, set in Settings › Bots, not switched per chat. -->
+    <!-- Left: what to add or start (+), then what this chat's bot may do. -->
+    <ComposerAddMenu onattach={() => fileInput?.click()} />
+    {#if computerOn}<PointButton onadded={() => textarea?.focus()} />{/if}
+    <span class="mx-1 h-4 w-px shrink-0 bg-[var(--line-2)]" aria-hidden="true"></span>
+    <!-- Its tools, set in Settings › Bots, not switched per chat. -->
     <button class="tools" aria-label="{botName}'s tools" data-tools={tools.map((t) => t.id).join(' ') || 'none'} use:tip={toolsTip} onclick={() => openSettingsAt('bots')}>
       {#each tools as t (t.id)}<Icon name={t.icon} size={14} />{:else}<Icon name="sliders" size={14} />{/each}
     </button>
-    {#if computerOn}<PointButton onadded={() => textarea?.focus()} />{/if}
-    {#if approverWords}
-      <!-- Approvals here go to Tomo first: the words it acts on are on hover, and × hands them back. -->
-      <span class="approver" data-approver transition:fade={{ duration: 140 }}>
-        <span class="flex min-w-0 items-center gap-1.5" use:tip={approverTip}>
-          <Icon name="shieldCheck" size={14} />
-          <span class="hidden truncate @[640px]:inline">{approverName} approves for you</span>
-          <span class="sr-only @[640px]:hidden">{approverName} approves for you</span>
-        </span>
-        <button class="approver-x" aria-label="Ask me instead" data-approver-stop use:tip={'Ask me instead'} onclick={stopApproving}><Icon name="x" size={12} /></button>
-      </span>
-    {/if}
+    <ApprovalToggle />
     <span class="ml-auto"></span>
     <ModelPicker placement="up" value={model} onchange={onmodel} />
     <button
@@ -474,82 +442,5 @@
   .tools:hover {
     background: var(--wash);
     color: var(--fg-2);
-  }
-  /* Recording a skill: a red dot that breathes, and its Save. */
-  .recorder {
-    display: inline-flex;
-    flex: none;
-    align-items: center;
-    gap: 6px;
-    height: 28px;
-    padding: 0 4px 0 10px;
-    border-radius: 999px;
-    background: var(--danger-wash);
-    color: var(--danger);
-    font-size: 12.5px;
-    font-weight: 500;
-    white-space: nowrap;
-  }
-  .rec-dot {
-    width: 7px;
-    height: 7px;
-    border-radius: 999px;
-    background: currentColor;
-    animation: rec-pulse 1.4s ease-in-out infinite;
-  }
-  .recorder-btn {
-    height: 22px;
-    padding: 0 9px;
-    border-radius: 999px;
-    background: var(--solid);
-    color: var(--on-solid);
-    font-size: 12px;
-  }
-  .recorder-btn:hover {
-    background: var(--solid-hover);
-  }
-  .recorder-x {
-    display: grid;
-    place-items: center;
-    width: 20px;
-    height: 20px;
-    border-radius: 999px;
-    opacity: 0.7;
-  }
-  .recorder-x:hover {
-    opacity: 1;
-  }
-  /* Approvals go to Tomo first: a blue pill, as for "the assistant is driving". */
-  .approver {
-    display: inline-flex;
-    flex: 0 1 auto;
-    min-width: 0;
-    align-items: center;
-    gap: 4px;
-    height: 28px;
-    margin-left: 2px;
-    padding: 0 4px 0 9px;
-    border-radius: 999px;
-    background: var(--blue-wash);
-    color: var(--blue-fg);
-    font-size: 12.5px;
-    font-weight: 500;
-    white-space: nowrap;
-  }
-  .approver-x {
-    display: grid;
-    flex: none;
-    place-items: center;
-    width: 20px;
-    height: 20px;
-    border-radius: 999px;
-    opacity: 0.7;
-    transition:
-      background-color 150ms,
-      opacity 150ms;
-  }
-  .approver-x:hover {
-    opacity: 1;
-    background: color-mix(in srgb, var(--blue) 16%, transparent);
   }
 </style>

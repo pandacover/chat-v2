@@ -30,6 +30,7 @@ const api: Api = {
     remove: (id) => call('bots:remove', id),
     setPrimary: (id) => call('bots:setPrimary', id),
     stopApproving: () => call('bots:stopApproving'),
+    approve: (words) => call('bots:approve', words),
     presence: () => call('bots:presence')
   },
   jobs: {
@@ -41,6 +42,7 @@ const api: Api = {
     detail: (id) => call('jobs:detail', id),
     rename: (id, title) => call('jobs:rename', id, title),
     stopApproving: (id) => call('jobs:stopApproving', id),
+    approve: (id, words) => call('jobs:approve', id, words),
     remove: (id) => call('jobs:remove', id)
   },
   skills: {

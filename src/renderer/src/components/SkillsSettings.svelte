@@ -21,8 +21,8 @@
     <button class="btn sm ml-auto" onclick={() => app.newSkill()} data-skill-new><Icon name="plus" size={13} />New skill</button>
   </div>
   <p class="mb-5 max-w-[60ch] text-fg-3">
-    Ways of doing a task, for bots to follow when a similar one comes up. To record one, press <Icon name="record" size={12} class="inline align-[-1px]" /> in the composer,
-    have the task done, then save it: Tomo drafts the steps and you check them.
+    Ways of doing a task, for bots to follow when a similar one comes up. To record one, choose Record a skill from the composer's +, have the task done,
+    then press Save skill: Tomo drafts the steps and you check them.
   </p>
   {#if app.skills.length === 0}
     <div class="group-card"><div class="srow"><div class="l"><b>No skills yet</b><span>Record one from a chat, or write one with New skill.</span></div></div></div>

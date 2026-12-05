@@ -80,6 +80,9 @@ const settingsView = SettingsStore.use((s) => s.view).pipe(Effect.flatMap(withAc
 
 type Handler = (...args: any[]) => Effect.Effect<unknown, { readonly _tag: string; readonly message: string }, MainServices>
 
+/** What the composer's approval switch sends: words to approve by, or null for off. */
+const approverWords = (v: unknown): string | null => (typeof v === 'string' && v.trim() ? v.trim().slice(0, 1500) : null)
+
 const str = (v: unknown, name: string): string => {
   if (typeof v !== 'string') throw new TypeError(`${name} must be a string`)
   return v
@@ -226,6 +229,8 @@ const handlers: Record<string, Handler> = {
   'bots:setPrimary': (id) => Team.use((t) => t.setPrimary(str(id, 'id'))),
   // The user takes back the approvals they let Tomo answer everywhere.
   'bots:stopApproving': () => dbUse((d) => (d.setStandingApprover(null), d.listBots())),
+  // The composer's switch: the user turns Tomo's approving on (with the switch's words) or off, everywhere or on one job.
+  'bots:approve': (words) => dbUse((d) => (d.setStandingApprover(approverWords(words)), d.listBots())),
   'bots:presence': () => Team.use((t) => t.presence),
 
   'jobs:list': () => dbUse((d) => d.listJobs()),
@@ -238,6 +243,7 @@ const handlers: Record<string, Handler> = {
   'jobs:remove': (id) => Jobs.use((j) => j.remove(str(id, 'id'))),
   // The user takes approvals back from Tomo on a job (Tomo turns it on only when they tell it to).
   'jobs:stopApproving': (id) => dbUse((d) => d.setJobApprover(str(id, 'id'), null)),
+  'jobs:approve': (id, words) => dbUse((d) => d.setJobApprover(str(id, 'id'), approverWords(words))),
 
   'schedules:list': (filter) => {
     const f = (filter && typeof filter === 'object' ? filter : {}) as Record<string, unknown>

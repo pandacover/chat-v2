@@ -566,6 +566,8 @@ export interface Api {
     setPrimary(id: string): Promise<Bot[]>
     /** Approvals everywhere go to the user again: the primary stops answering them for the user. */
     stopApproving(): Promise<Bot[]>
+    /** Tomo approves for the user everywhere, by these words (null: off). */
+    approve(words: string | null): Promise<Bot[]>
     presence(): Promise<Record<string, Presence>>
   }
   jobs: {
@@ -583,6 +585,8 @@ export interface Api {
     remove(id: string): Promise<void>
     /** Approvals on the job go to the user again, not Tomo. */
     stopApproving(id: string): Promise<void>
+    /** Tomo approves for the user on this job, by these words (null: off). */
+    approve(id: string, words: string | null): Promise<void>
   }
   /** Bots' schedules (their own future work): listed, and cancelled by the user. */
   schedules: {
