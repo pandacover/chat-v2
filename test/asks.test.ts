@@ -112,3 +112,11 @@ describe('app settings tools', () => {
     expect(describeServer({ url: 'https://mcp.test/sse' })).toEqual(['Connects to: https://mcp.test/sse'])
   })
 })
+
+describe('a secret pasted into the composer', () => {
+  test('a token is taken as a secret; words, links, paths and emails are not', async () => {
+    const { looksSecret } = await import('../src/main/services/Asks')
+    for (const s of ['ghp_abc123XYZ', 'BankPass#2026', 'hunter2!', 'aVeryLongPassphraseWithNoDigits']) expect(looksSecret(s)).toBe(true)
+    for (const s of ['nevermind', 'Cancel', 'skip it', 'https://example.com/x1', 'C:/Users/me/a1.txt', '/home/me/a1', 'me1@example.com', 'abc1']) expect(looksSecret(s)).toBe(false)
+  })
+})

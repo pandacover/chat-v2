@@ -152,8 +152,8 @@
       </button>
     </div>
     <p class="mt-2 text-[12px] leading-[1.45] text-fg-3">
-      Saved encrypted on this computer as <span class="font-mono text-fg-2">{ask.name}</span>{ask.replaces ? ', replacing the one saved before' : ''}. {who} gets a placeholder, never the
-      value. Settings › Secrets deletes it.
+      Saved encrypted on this computer as <span class="font-mono text-fg-2">{ask.name}</span>{ask.replaces ? ', replacing the one saved before' : ''}. Bots type it by
+      that name: it stays out of the chat and what they read back, though a screenshot of a field that shows it would show it. Settings › Secrets deletes it.
     </p>
   {/if}
 

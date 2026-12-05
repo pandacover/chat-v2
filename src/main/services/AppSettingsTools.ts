@@ -3,7 +3,7 @@
 // in the window (theme, text size) are sent to it as an event; the rest are saved here, and the
 // window is told to read them again. Only the primary has the tools, in its chat with the user.
 import { Effect, Layer } from 'effect'
-import type { McpPairInput, McpServerInput } from '@shared/mcp'
+import { type McpPairInput, type McpServerInput, mcpNameProblem } from '@shared/mcp'
 import type { Settings } from '@shared/types'
 import { appSettingsModule, type McpServerChange, type SettingId } from '../agent/appSettings'
 import type { ToolResult } from '../agent/module'
@@ -119,6 +119,13 @@ export const appSettingsLayer = (hooks: { settingsChanged: (s: Settings) => void
           if (r._tag === 'Failure') return fail(message(r.failure))
           broadcaster.send({ type: 'settings' })
           return saved(`Changed ${found.name}.`, `Changed ${found.name}`)
+        },
+
+        findServer: async (name) => (await serverId(name))?.name ?? null,
+
+        nameProblem: async (name) => {
+          const r = await run(mcp.list)
+          return mcpNameProblem(name, r._tag === 'Failure' ? [] : r.success.map((s) => s.name))
         },
 
         settleQuiet: async (dryRun) => {

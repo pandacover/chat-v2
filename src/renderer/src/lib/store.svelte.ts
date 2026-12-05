@@ -906,7 +906,8 @@ class AppState {
   /** The open jobs that went quiet and can be finished in one go (shared/settle.ts). */
   get quietJobs() {
     return settleable({
-      jobs: this.jobs,
+      // A job with an unsent draft stays with the jobs that need the user.
+      jobs: this.jobs.filter((j) => !j.threadId || !this.hasDraft(j.threadId)),
       threads: this.sessions,
       scheduled: new Set(this.schedules.flatMap((s) => (s.status === 'active' && s.jobId ? [s.jobId] : []))),
       waitingIn: new Set([...(this.computerWait ? [this.computerWait.sessionId] : []), ...this.asks.map((a) => a.sessionId)]),

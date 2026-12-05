@@ -51,6 +51,10 @@ export interface AppSettingsDeps {
   addServer: (change: McpServerChange) => Promise<ToolResult>
   editServer: (server: string, change: McpServerChange) => Promise<ToolResult>
   removeServer: (server: string) => Promise<ToolResult>
+  /** A server's name as saved, matched without regard to case; null when there is none. */
+  findServer: (name: string) => Promise<string | null>
+  /** Why a new server can't have this name (taken, reserved, badly formed), or null. */
+  nameProblem: (name: string) => Promise<string | null>
   /** Finishes the jobs that went quiet; with `dryRun`, only names them. */
   settleQuiet: (dryRun: boolean) => Promise<ToolResult>
 }
@@ -76,6 +80,7 @@ export const describeServer = (c: McpServerChange) => {
   if (c.url !== undefined) lines.push(`Connects to: ${c.url}`)
   for (const [k, v] of Object.entries(c.env ?? {})) lines.push(`Env ${k} = ${shownValue(v)}`)
   for (const [k, v] of Object.entries(c.headers ?? {})) lines.push(`Header ${k}: ${shownValue(v)}`)
+  if (c.note !== undefined) lines.push(`Note for bots: ${c.note.length > 120 ? `${c.note.slice(0, 117)}…` : c.note}`)
   if (c.enabled !== undefined) lines.push(c.enabled ? 'Turned on for replies' : 'Turned off: replies stop using it')
   return lines
 }
@@ -95,11 +100,16 @@ const serverShape = {
 export const appSettingsModule =
   (deps: AppSettingsDeps): ToolModuleFactory =>
   (ctx) => {
-    const gated = (title: string, lines: string[], label: string, work: () => Promise<ToolResult>) =>
+    /** Checks the change first (a failure goes back to the model, no card), then asks the user. */
+    const gated = (prepare: () => Promise<{ title: string; lines: string[]; label: string; work: () => Promise<ToolResult> } | ToolResult>) =>
       guarded(ctx, async (): Promise<ToolResult> => {
-        if (!(await deps.approve(ctx, title, lines.join('\n')))) return { ok: false, text: DENIED_TEXT, step: { tool: 'app', label, ok: false, denied: true } }
-        return work()
+        const p = await prepare()
+        if (!('work' in p)) return p
+        if (!(await deps.approve(ctx, p.title, p.lines.join('\n')))) return { ok: false, text: DENIED_TEXT, step: { tool: 'app', label: p.label, ok: false, denied: true } }
+        return p.work()
       })
+    const problem = (text: string): ToolResult => ({ ok: false, text, step: null })
+    const noServer = (name: string) => problem(`There is no MCP server called “${name}”. list_mcp_servers names them.`)
 
     const changeSetting = tool(
       'change_setting',
@@ -111,7 +121,7 @@ export const appSettingsModule =
         const v = known.find((k) => k.toLowerCase() === value)
         if (!v) return guarded(ctx, async () => ({ ok: false, text: `${a.setting} can be ${known.join(', ')}.`, step: null }))
         const label = `${SETTINGS[a.setting].label}: ${settingValueText(a.setting, v)}`
-        return gated(`Change ${SETTINGS[a.setting].label.toLowerCase()} to ${settingValueText(a.setting, v)}?`, [label], label, () => deps.changeSetting(a.setting, v))
+        return gated(async () => ({ title: `Change ${SETTINGS[a.setting].label.toLowerCase()} to ${settingValueText(a.setting, v)}?`, lines: [label], label, work: () => deps.changeSetting(a.setting, v) }))
       },
       { searchHint: 'change app settings: dark mode, light theme, text size, window on top, default model, effort, artifacts' }
     )
@@ -134,12 +144,16 @@ export const appSettingsModule =
       'add_mcp_server',
       "Connect a new MCP server, after the user approves it on a card: a command to start on this computer, or a URL. Its tools reach replies from the next one on.",
       { name: z.string().describe('Lowercase letters, digits, - and _: its tools are known by it'), ...serverShape },
-      (a) => {
-        const change: McpServerChange = { name: a.name, note: a.note, command: a.command, args: a.args, url: a.url, env: a.env, headers: a.headers }
-        if (!a.command === !a.url)
-          return guarded(ctx, async () => ({ ok: false, text: 'Give either a command (a server on this computer) or a url (a remote one).', step: null }))
-        return gated(`Connect the MCP server “${a.name}”?`, describeServer(change), `Connect ${a.name}`, () => deps.addServer(change))
-      },
+      (a) =>
+        gated(async () => {
+          const name = a.name.trim()
+          const change: McpServerChange = { name, note: a.note, command: a.command, args: a.args, url: a.url, env: a.env, headers: a.headers }
+          if (!a.command === !a.url) return problem('Give either a command (a server on this computer) or a url (a remote one).')
+          // The name is checked before it goes on the card, so the card shows only a name the app accepts.
+          const bad = await deps.nameProblem(name)
+          if (bad) return problem(bad)
+          return { title: `Connect the MCP server “${name}”?`, lines: describeServer(change), label: `Connect ${name}`, work: () => deps.addServer(change) }
+        }),
       { searchHint: 'add connect install an MCP server, integration, connection' }
     )
 
@@ -147,12 +161,15 @@ export const appSettingsModule =
       'edit_mcp_server',
       'Change an MCP server the user connected, after they approve it on a card: turn it on or off, or change how it starts. Env and headers given replace the old ones.',
       { server: z.string().describe('Its name'), enabled: z.boolean().optional(), ...serverShape },
-      (a) => {
-        const change: McpServerChange = { note: a.note, command: a.command, args: a.args, url: a.url, env: a.env, headers: a.headers, enabled: a.enabled }
-        const lines = describeServer(change)
-        if (lines.length === 0 && a.note === undefined) return guarded(ctx, async () => ({ ok: false, text: 'Nothing to change.', step: null }))
-        return gated(`Change the MCP server “${a.server}”?`, lines.length ? lines : ['Its note for bots'], `Change ${a.server}`, () => deps.editServer(a.server, change))
-      },
+      (a) =>
+        gated(async () => {
+          const name = await deps.findServer(a.server)
+          if (!name) return noServer(a.server)
+          const change: McpServerChange = { note: a.note, command: a.command, args: a.args, url: a.url, env: a.env, headers: a.headers, enabled: a.enabled }
+          const lines = describeServer(change)
+          if (lines.length === 0) return problem('Nothing to change.')
+          return { title: `Change the MCP server “${name}”?`, lines, label: `Change ${name}`, work: () => deps.editServer(name, change) }
+        }),
       { searchHint: 'change edit turn on off disable enable an MCP server connection' }
     )
 
@@ -160,7 +177,12 @@ export const appSettingsModule =
       'remove_mcp_server',
       'Remove an MCP server the user connected, after they approve it on a card.',
       { server: z.string().describe('Its name') },
-      (a) => gated(`Remove the MCP server “${a.server}”?`, ['Its tools stop being offered, and its saved env and headers are deleted.'], `Remove ${a.server}`, () => deps.removeServer(a.server)),
+      (a) =>
+        gated(async () => {
+          const name = await deps.findServer(a.server)
+          if (!name) return noServer(a.server)
+          return { title: `Remove the MCP server “${name}”?`, lines: ['Its tools stop being offered, and its saved env and headers are deleted.'], label: `Remove ${name}`, work: () => deps.removeServer(name) }
+        }),
       { searchHint: 'remove delete disconnect an MCP server connection' }
     )
 

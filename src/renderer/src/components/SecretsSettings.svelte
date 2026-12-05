@@ -20,7 +20,7 @@
 <section id="settings-secrets">
   <h3 class="mt-1.5 mb-1 font-display text-[22px] leading-[1.2] font-normal tracking-[-0.02em]">Secrets</h3>
   <p class="mb-5 max-w-[60ch] text-fg-3">
-    Passwords, keys and tokens you typed into a bot's private card. They're kept encrypted on this computer. Bots use them by name and never see the values.
+    Passwords, keys and tokens you typed into a bot's private card. They're kept encrypted on this computer. Bots type them by name, so they stay out of chats and what bots read back (a screenshot of a field that shows one would still show it).
   </p>
   {#if app.secrets.length === 0}
     <div class="group-card"><div class="srow"><div class="l"><b>No secrets yet</b><span>When a task needs a password or key, the bot asks for it on a private card.</span></div></div></div>

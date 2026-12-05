@@ -89,8 +89,8 @@
     const s = askElsewhere ? app.sessions.find((x) => x.id === askElsewhere.sessionId) : undefined
     return s ? { id: s.id, label: `“${s.title}”` } : null
   })
-  /** A secret card waits in the open thread: the composer says to type it there, not here. */
-  const secretHere = $derived(app.asks.some((a) => a.kind === 'secret' && view?.path.some((n) => n.message.id === a.messageId)))
+  /** A secret card shows here (in the open thread, or above the composer): the composer says to type it there, not here. */
+  const secretHere = $derived(askElsewhere?.kind === 'secret' || app.asks.some((a) => a.kind === 'secret' && view?.path.some((n) => n.message.id === a.messageId)))
   const elsewhereFrom = $derived.by(() => {
     const s = elsewhere ? app.sessions.find((x) => x.id === elsewhere.sessionId) : undefined
     if (!s) return null
@@ -383,7 +383,7 @@
             <span class="truncate">From {askFrom.label}</span><Icon name="chevronRight" size={12} class="shrink-0" />
           </button>
         {/if}
-        {#key askElsewhere.id}<AskCard ask={askElsewhere} />{/key}
+        {#key askElsewhere.id}<AskCard ask={askElsewhere} focus={askElsewhere.kind === 'secret'} />{/key}
       </div>
     {/if}
     {#if elsewhere}

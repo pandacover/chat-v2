@@ -36,6 +36,19 @@ const script: Script = async function* (t) {
     yield t.result()
     return
   }
+  if (/start a bank login job/i.test(said)) {
+    yield* t.tool('mcp__team__start_job', { bot: 'yourself', task: 'Log in to the bank site for the statement.', title: 'Bank login' })
+    yield* t.text('Started the bank login job.')
+    yield t.result()
+    return
+  }
+  // In the job's own thread: it needs the password, asked on a card while the user is in Tomo's chat.
+  if (/log in to the bank site/i.test(said)) {
+    const r = yield* t.tool('mcp__ask__request_secret', { label: 'Bank password', reason: 'To sign in for the statement.', name: 'bank-password' })
+    yield* t.text(`Job tool said: ${answered(r)}`)
+    yield t.result()
+    return
+  }
   if (/make it dark/i.test(said)) {
     const r = yield* t.tool('mcp__app__change_setting', { setting: 'theme', value: 'dark' })
     yield* t.text(`Tool said: ${answered(r)}`)

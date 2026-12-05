@@ -125,14 +125,42 @@ await shots('3-secret', '[data-ask=secret]')
 await page.locator('[data-ask-send]').click()
 await until(() => lastReply().then((t) => t.includes('{{secret:github-token}}')), 'the bot gets the placeholder')
 
-// 4. A secret pasted into the composer by mistake.
+// 4. A word in the composer is a reply, not a secret; a secret pasted there by mistake is saved privately.
+await say('I need my pin')
+await until(() => page.locator('[data-ask=secret]').count().then((n) => n === 1), 'a secret card for the PIN')
+await say('nevermind')
+await until(() => lastReply().then((t) => t.includes("didn't enter it, and said: nevermind")), '"nevermind" is taken as a reply, not saved as the secret')
 await say('and I need my pin too')
 await until(() => page.locator('[data-ask=secret]').count().then((n) => n === 1), 'a second secret card')
 await say(PIN)
 await until(() => lastReply().then((t) => t.includes('{{secret:bank-pin}}')), 'a token pasted in the composer is saved privately instead')
 
+// 4b. A job's thread asks for a secret while the user is in Tomo's chat: the card shows above the composer.
+const BANK = 'BankPass#2026_CANARY'
+await say('start a bank login job')
+await until(() => page.locator('[data-ask-elsewhere] [data-ask=secret]').count().then((n) => n === 1), "a job's secret card shows above Tomo's composer", 20_000)
+ok((await page.locator('textarea').first().getAttribute('placeholder'))?.includes('private card'), 'and the composer says to type it in the card')
+ok(await page.locator('[data-ask-elsewhere] [data-secret-input]').evaluate((e) => e === document.activeElement), 'its box has focus')
+await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find((w) => w.webContents.getURL().includes('index.html'))?.setSize(820, 760))
+await sleep(500)
+await shots('6-secret-elsewhere-narrow', '[data-ask-elsewhere]')
+await page.locator('textarea').first().focus()
+await say('cancel')
+await until(() => lastReply().then((t) => t.includes('You said: cancel')), '"cancel" typed to Tomo stays a message to Tomo')
+ok((await page.locator('[data-ask-elsewhere] [data-ask=secret]').count()) === 1, "and the job's card still waits")
+await page.locator('textarea').first().focus()
+await say(BANK)
+await until(() => page.locator('[data-ask-elsewhere]').count().then((n) => n === 0), "the password pasted into Tomo's composer goes to the job's card")
+ok(!(await lastReply()).includes(BANK), "and isn't posted in Tomo's chat")
+await say('pick a layout, narrow')
+await until(() => page.locator('[data-ask=choice]').count().then((n) => n === 1), 'a choice card in a narrow window')
+await shots('7-choice-narrow', '[data-ask=choice]')
+await page.locator('[data-ask-decline]').click()
+await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find((w) => w.webContents.getURL().includes('index.html'))?.setSize(1280, 840))
+await sleep(400)
+
 await say('what secrets do I have')
-await until(() => lastReply().then((t) => t.includes('github-token') && t.includes('bank-pin')), 'list_secrets names both')
+await until(() => lastReply().then((t) => t.includes('github-token') && t.includes('bank-pin') && t.includes('bank-password')), 'list_secrets names all three')
 
 // 5. Tomo changes settings, each on the user's OK.
 const approval = '[data-computer-wait=approval]'
@@ -165,12 +193,12 @@ await page.evaluate(() => (document.documentElement.dataset.theme = 'light'))
 // 6. Settings › Secrets.
 await page.keyboard.press(process.platform === 'darwin' ? 'Meta+,' : 'Control+,')
 await page.locator('button', { hasText: 'Secrets' }).first().click()
-await until(() => page.locator('[data-secret]').count().then((n) => n === 2), 'Settings › Secrets lists both')
+await until(() => page.locator('[data-secret]').count().then((n) => n === 3), 'Settings › Secrets lists all three')
 await shots('4-settings', '#settings-secrets')
 
 // 7. Nowhere in the page or the data folder.
 const html = await page.evaluate(() => document.documentElement.outerHTML)
-ok(!html.includes(TOKEN) && !html.includes(PIN), 'the page holds neither value')
+ok(!html.includes(TOKEN) && !html.includes(PIN) && !html.includes(BANK), 'the page holds no value')
 await app.close()
 const hits = []
 const walk = (dir) => {
@@ -180,7 +208,7 @@ const walk = (dir) => {
     if (st.isDirectory()) walk(p)
     else if (st.size < 200 * 1024 * 1024) {
       const buf = readFileSync(p)
-      for (const v of [TOKEN, PIN, TOKEN.slice(0, 24)]) if (buf.includes(v) || buf.includes(Buffer.from(v, 'utf16le'))) hits.push(`${p}: ${v.slice(0, 12)}…`)
+      for (const v of [TOKEN, PIN, BANK, TOKEN.slice(0, 24)]) if (buf.includes(v) || buf.includes(Buffer.from(v, 'utf16le'))) hits.push(`${p}: ${v.slice(0, 12)}…`)
     }
   }
 }

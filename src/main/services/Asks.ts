@@ -19,6 +19,18 @@ import { type SecretCipher, writeAtomic } from './SettingsStore'
 /** A secret's longest value: long enough for a private key, short of pasting a file by mistake. */
 const MAX_SECRET = 16_000
 
+/**
+ * Whether a message is a secret pasted into the composer rather than words: one unbroken run of 6
+ * or more characters with a digit or a symbol in it (or 16 or more of anything), so "nevermind" or
+ * "Cancel" stay replies, and not a link, a path or an email address, which people paste to say something.
+ */
+export const looksSecret = (s: string) =>
+  /^\S{6,}$/.test(s) &&
+  s.length <= MAX_SECRET &&
+  (/[\d\W_]/.test(s) || s.length >= 16) &&
+  !/^(https?:|www\.|[a-z]:[\\/]|\/|~\/|\.\.?\/)/i.test(s) &&
+  !/^[^@\s]+@[^@\s]+\.[a-z]{2,}$/i.test(s)
+
 interface StoredSecret {
   label: string
   value: string
@@ -170,19 +182,19 @@ export class Asks extends Context.Service<
           })
 
         /**
-         * A message typed where a card waits. For a choice, it is the answer in the user's words. For a
-         * secret, one unbroken run of 6 or more characters is taken as the secret pasted into the
-         * wrong box and saved privately (it never reaches the chat); anything else is their reply.
+         * A message typed where a card waits. A choice in this thread takes it as the answer in the
+         * user's words. A secret card shows above the composer wherever the user is (a job's thread
+         * asks while they talk to Tomo), so a message that looks like a secret pasted into the wrong
+         * box goes to the oldest secret card waiting anywhere, saved privately, never posted. Other
+         * words answer a secret card only in its own thread.
          */
         const answerBySaying = (sessionId: string, text: string) => {
-          const w = [...waiting.values()].find((x) => x.ask.sessionId === sessionId)
-          if (!w) return false
           const said = text.trim()
-          if (w.ask.kind === 'secret') {
-            if (/^\S{6,}$/.test(said) && said.length <= MAX_SECRET) return keep({ ask: w.ask }, said)
-            return settle(w.ask.id, { kind: 'said', text: said.slice(0, 4000) })
-          }
-          return settle(w.ask.id, { kind: 'said', text: said.slice(0, 4000) })
+          const all = [...waiting.values()].sort((a, b) => a.ask.createdAt - b.ask.createdAt)
+          const secretCard = all.find((x) => x.ask.kind === 'secret' && x.ask.sessionId === sessionId) ?? all.find((x) => x.ask.kind === 'secret')
+          if (secretCard?.ask.kind === 'secret' && looksSecret(said)) return keep({ ask: secretCard.ask }, said)
+          const here = all.find((x) => x.ask.sessionId === sessionId)
+          return here ? settle(here.ask.id, { kind: 'said', text: said.slice(0, 4000) }) : false
         }
         chat.answerMessages(answerBySaying)
 
