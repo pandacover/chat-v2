@@ -8,6 +8,7 @@
   import { fade } from '@/lib/motion'
   import { shortcut } from '@/lib/keys'
   import { app } from '@/lib/store.svelte'
+  import { confirmAction } from '@/lib/confirm.svelte'
   import { theme, type ThemePref } from '@/lib/theme.svelte'
   import BarTitle from './BarTitle.svelte'
   import BotAvatar, { PRESENCE_LABELS } from './BotAvatar.svelte'
@@ -21,6 +22,28 @@
   let renaming = $state<string | null>(null)
   let confirming = $state<string | null>(null)
   let draft = $state('')
+
+  /**
+   * Settled holds open jobs that went quiet beside finished ones: Finish N marks the quiet ones
+   * finished in one go (filed in memory; Reopen undoes each), leaving any with a schedule to run.
+   */
+  const quiet = $derived(app.quietJobs)
+  const settleTip = $derived(
+    `Mark the ${quiet.length} quiet open ${quiet.length === 1 ? 'job' : 'jobs'} here finished. Jobs with a schedule stay open.`
+  )
+  const settle = async () => {
+    const list = quiet
+    const n = list.length
+    const shown = list.slice(0, 6).map((j) => `• ${j.title}`).join('\n') + (n > 6 ? `\n…and ${n - 6} more` : '')
+    if (
+      await confirmAction({
+        title: `Finish ${n} quiet ${n === 1 ? 'job' : 'jobs'}?`,
+        body: `${shown}\n\nEach is filed in memory, where ${app.primaryBot?.name ?? 'Tomo'} can recall it, and can be reopened.`,
+        confirm: `Finish ${n}`
+      })
+    )
+      await app.settleJobs(list.map((j) => j.id))
+  }
 
   /** Pinned jobs; the jobs that need you (no label); then, at the foot, Working and Settled. */
   const all = $derived(entries())
@@ -419,7 +442,14 @@
     {/if}
     {#if settledRows.length}
       <div class="section mt-1 mb-2 {unfolded.settled ? 'max-h-[45%]' : ''}" data-section="settled">
-        {@render head('settled', 'Settled', settledRows.length)}
+        <div class="flex items-center gap-1 pr-1">
+          {@render head('settled', 'Settled', settledRows.length)}
+          {#if quiet.length}
+            <button class="settle ml-auto rounded-lg px-2 py-1 text-[12px] text-fg-3 transition-colors hover:bg-wash hover:text-fg" use:tip={settleTip} data-settle onclick={settle}>
+              Finish {quiet.length}
+            </button>
+          {/if}
+        </div>
         {#if unfolded.settled}{@render list('settled', settledRows)}{/if}
       </div>
     {/if}

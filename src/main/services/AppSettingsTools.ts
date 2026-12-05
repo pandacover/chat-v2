@@ -10,6 +10,7 @@ import type { ToolResult } from '../agent/module'
 import { withSecrets } from '../agent/secrets'
 import { ComputerUse } from '../computer'
 import { Broadcaster, Chat } from './Chat'
+import { Jobs } from './Jobs'
 import { McpStore } from './McpStore'
 import { SettingsStore } from './SettingsStore'
 
@@ -56,6 +57,7 @@ export const appSettingsLayer = (hooks: { settingsChanged: (s: Settings) => void
       const settingsStore = yield* SettingsStore
       const mcp = yield* McpStore
       const broadcaster = yield* Broadcaster
+      const jobs = yield* Jobs
       const run = <A, E>(e: Effect.Effect<A, E>) => Effect.runPromise(Effect.result(e))
 
       const serverId = async (name: string) => {
@@ -117,6 +119,20 @@ export const appSettingsLayer = (hooks: { settingsChanged: (s: Settings) => void
           if (r._tag === 'Failure') return fail(message(r.failure))
           broadcaster.send({ type: 'settings' })
           return saved(`Changed ${found.name}.`, `Changed ${found.name}`)
+        },
+
+        settleQuiet: async (dryRun) => {
+          const found = await run(jobs.quiet)
+          if (found._tag === 'Failure') return fail(message(found.failure))
+          const list = found.success
+          const names = list.map((j) => `- ${j.title}`).join('\n')
+          const jobsWord = (n: number) => (n === 1 ? 'job' : 'jobs')
+          if (list.length === 0)
+            return { ok: true, text: 'No job is quiet enough to finish: every open job has something running, waiting, unread or scheduled, or was active in the last hour.', step: null }
+          if (dryRun) return { ok: true, text: `${list.length} quiet ${jobsWord(list.length)} could be finished:\n${names}`, step: null }
+          const r = await run(jobs.settle(list.map((j) => j.id)))
+          if (r._tag === 'Failure') return fail(message(r.failure))
+          return saved(`Finished ${r.success} quiet ${jobsWord(r.success)} (each can be reopened):\n${names}`, `Finished ${r.success} quiet ${jobsWord(r.success)}`)
         },
 
         removeServer: async (server) => {

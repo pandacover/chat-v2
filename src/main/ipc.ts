@@ -263,6 +263,8 @@ const handlers: Record<string, Handler> = {
   },
   'schedules:cancel': (id) => Scheduler.use((s) => s.cancel(str(id, 'id'))),
 
+  'jobs:settle': (ids) => Jobs.use((j) => j.settle(Array.isArray(ids) ? ids.filter((x): x is string => typeof x === 'string') : [])),
+
   'skills:list': () => Skills.use((s) => s.list),
   'skills:draft': (input) => {
     const i = (input && typeof input === 'object' ? input : {}) as Record<string, unknown>

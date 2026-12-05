@@ -43,7 +43,8 @@ const api: Api = {
     rename: (id, title) => call('jobs:rename', id, title),
     stopApproving: (id) => call('jobs:stopApproving', id),
     approve: (id, words) => call('jobs:approve', id, words),
-    remove: (id) => call('jobs:remove', id)
+    remove: (id) => call('jobs:remove', id),
+    settle: (ids) => call('jobs:settle', ids)
   },
   skills: {
     list: () => call('skills:list'),

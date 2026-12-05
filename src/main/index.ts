@@ -298,7 +298,7 @@ const makeRuntime = () => {
     settingsChanged: (s) => {
       for (const win of BrowserWindow.getAllWindows()) pinWindow(win, s.alwaysOnTop)
     }
-  }).pipe(Layer.provide(Layer.mergeAll(chat, providers, computer)), Layer.provide(Layer.succeed(Broadcaster, broadcaster)))
+  }).pipe(Layer.provide(Layer.mergeAll(jobs, providers, computer)), Layer.provide(Layer.succeed(Broadcaster, broadcaster)))
   return ManagedRuntime.make(Layer.mergeAll(jobs, team, scheduler, videos, mcpTools, skills, asks, appTools, providers, computer, usage, reconciler))
 }
 

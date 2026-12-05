@@ -596,6 +596,8 @@ export interface Api {
     stopApproving(id: string): Promise<void>
     /** Tomo approves for the user on this job, by these words (null: off). */
     approve(id: string, words: string | null): Promise<void>
+    /** Finishes these jobs (those still open) in one go: how many it finished. */
+    settle(ids: string[]): Promise<number>
   }
   /** Bots' schedules (their own future work): listed, and cancelled by the user. */
   schedules: {

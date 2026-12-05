@@ -7,8 +7,7 @@ import type { McpServerInput, McpServerView } from '@shared/mcp'
 import type { Schedule } from '@shared/schedules'
 import type { Skill, SkillDraft } from '@shared/skills'
 import type { Ask, AskAnswer, SecretInfo } from '@shared/asks'
-import { theme } from './theme.svelte'
-import { appearance } from './appearance.svelte'
+import { settleable } from '@shared/settle'
 import type {
   Attachment,
   Bot,
@@ -904,6 +903,24 @@ class AppState {
     )
   }
 
+  /** The open jobs that went quiet and can be finished in one go (shared/settle.ts). */
+  get quietJobs() {
+    return settleable({
+      jobs: this.jobs,
+      threads: this.sessions,
+      scheduled: new Set(this.schedules.flatMap((s) => (s.status === 'active' && s.jobId ? [s.jobId] : []))),
+      waitingIn: new Set([...(this.computerWait ? [this.computerWait.sessionId] : []), ...this.asks.map((a) => a.sessionId)]),
+      now: this.minute
+    })
+  }
+
+  /** Finishes these jobs at once, as each row's Mark finished would. */
+  async settleJobs(ids: string[]) {
+    for (const id of ids) this.patchJob(id, 'status', 'done')
+    await this.attempt(() => api.jobs.settle(ids))
+    void this.refreshJobs()
+  }
+
   /** Approvals on a job go to the user again: Tomo stops answering them. */
   async stopApproving(id: string) {
     await this.optimistic(
@@ -1617,12 +1634,8 @@ class AppState {
       void this.loadSecrets()
       return
     }
-    // Tomo changed a setting on the user's OK (agent/appSettings.ts).
-    if (e.type === 'appearance') {
-      if (e.theme) theme.set(e.theme)
-      if (e.textSize) appearance.set('size', e.textSize)
-      return
-    }
+    // A theme or text size Tomo changed: main.ts applies it (the store stays free of the window's media queries, for tests).
+    if (e.type === 'appearance') return
     if (e.type === 'settings') {
       void this.loadSettings()
       void this.loadMcp()
