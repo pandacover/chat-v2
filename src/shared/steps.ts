@@ -101,3 +101,13 @@ export const summarizeSteps = (content: string): string =>
   splitSteps(content)
     .map((s) => (s.type === 'text' ? s.content : `[${usedWhat(s.steps)}: ${s.steps.map((x) => x.label).join('; ')}]`))
     .join('\n')
+
+/** Tools of the app's own that a run of steps can be named for, when they are all it used: schedules and watches, questions, settings. */
+const OWN_RUNS: Array<{ tools: ReadonlySet<string>; name: string; icon: 'clock' | 'chat' | 'sliders' }> = [
+  { tools: new Set(['schedule_task', 'list_schedules', 'cancel_schedule', 'watch_for_change']), name: 'Schedules', icon: 'clock' },
+  { tools: new Set(['ask']), name: 'Questions', icon: 'chat' },
+  { tools: new Set(['app']), name: 'Settings', icon: 'sliders' }
+]
+
+/** The name and icon of a run of steps that used only one of the app's own tool sets, or null. */
+export const ownRunOf = (steps: Step[]) => (steps.length > 0 ? (OWN_RUNS.find((r) => steps.every((s) => r.tools.has(s.tool))) ?? null) : null)

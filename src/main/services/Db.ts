@@ -22,7 +22,7 @@ import { PROGRESS_NOTES_MIGRATION, stuckStore } from './stuckStore'
 import { MEMORY_RECORDS_MIGRATION, makeMemoryStore } from './memoryStore'
 import { usageRows } from '../usage/rows'
 import { RECONCILER_MIGRATION, makeReconcilerDb } from './reconcilerDb'
-import { SCHEDULES_MIGRATION, makeSchedulesDb } from './schedulesDb'
+import { SCHEDULES_MIGRATION, WATCHES_MIGRATION, makeSchedulesDb } from './schedulesDb'
 import { SKILLS_MIGRATION, makeSkillsDb } from './skillsDb'
 import { groupBy, parseJson } from './sql'
 
@@ -214,7 +214,9 @@ export const MIGRATIONS: string[] = [
   // included (on the primary bot; a job's own words, above, still count for that job).
   `alter table bots add column approves_for_user text;`,
   // Skills (services/skillsDb.ts): ways of doing a task, recorded from a chat and saved by the user.
-  SKILLS_MIGRATION
+  SKILLS_MIGRATION,
+  // Watches (main/watching.ts): schedules whose runs are checks the app makes, waking a bot only on a change.
+  WATCHES_MIGRATION
 ]
 
 interface SessionRow {

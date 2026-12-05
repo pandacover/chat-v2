@@ -7,6 +7,71 @@ export type ScheduleRule = { kind: 'once'; at: number } | { kind: 'interval'; ev
 
 export type ScheduleStatus = 'active' | 'done' | 'cancelled'
 
+/**
+ * What a watch checks (main/watching.ts): an address, read for a few JSON fields or what a pattern
+ * matches, or a GitHub pull request or workflow run. Secrets go in as `{{secret:name}}` (a header's
+ * value, or `token`, a secret's name), resolved only when it is fetched.
+ */
+export type Watch =
+  | { kind: 'url'; url: string; headers?: Record<string, string>; fields?: string[]; match?: string; when?: { field: string; is: string[] } }
+  | { kind: 'github_pr'; repo: string; number: number; token?: string }
+  | { kind: 'github_run'; repo: string; runId: number; token?: string }
+
+/** Where a watch looks, for people: the page, not the API. */
+export const watchAddress = (w: Watch) =>
+  w.kind === 'url' ? w.url : w.kind === 'github_pr' ? `github.com/${w.repo}/pull/${w.number}` : `github.com/${w.repo}/actions/runs/${w.runId}`
+
+/** A watch's wake, read back from its text (Scheduler.ts watchWakeText) so a thread can show it as a card. */
+export interface WatchWake {
+  id: string
+  address: string
+  /** What changed, field by field (`from` null: a value it read, with nothing to compare). */
+  changes: Array<{ field: string; from: string | null; to: string }>
+  /** Why it stopped watching, when it did. */
+  stopped: string | null
+  /** The bot's own message: what to do on a change. */
+  message: string
+}
+
+const WATCH_HEAD = /^\[Watch (\w+) · (.+?)( changed| · stopped watching) · [^\]\n]+\]\n/
+
+/** A watch's wake from its text, or null when the text isn't one. */
+export const parseWatchWake = (text: string): WatchWake | null => {
+  const m = WATCH_HEAD.exec(text)
+  if (!m) return null
+  const rest = text.slice(m[0].length)
+  if (m[3] === ' changed') {
+    const b = /^<watched>\n([\s\S]*?)\n<\/watched>\n?([\s\S]*)$/.exec(rest)
+    if (!b) return null
+    const changes = b[1]!
+      .split('\n')
+      .filter(Boolean)
+      .map((line) => {
+        const at = line.indexOf(': ')
+        const field = at < 0 ? line : line.slice(0, at)
+        const value = at < 0 ? '' : line.slice(at + 2)
+        const arrow = value.indexOf(' → ')
+        return arrow < 0 ? { field, from: null, to: value } : { field, from: value.slice(0, arrow), to: value.slice(arrow + 3) }
+      })
+    return { id: m[1]!, address: m[2]!, changes, stopped: null, message: b[2]!.trim() }
+  }
+  const s = /^([\s\S]*?) What you asked to do when it changed:\n([\s\S]*)$/.exec(rest)
+  return { id: m[1]!, address: m[2]!, changes: [], stopped: (s ? s[1]! : rest).trim(), message: s ? s[2]!.trim() : '' }
+}
+
+/** Where a watch is: what it saw, and how its checks are going. */
+export interface WatchState {
+  /** The values at its last wake (or when it was set): a change is counted from these. */
+  seen: Record<string, string> | null
+  /** The values at its last check. */
+  latest: Record<string, string> | null
+  checkedAt: number | null
+  /** Why its last check failed, if it did. */
+  error: string | null
+  /** Checks failed in a row. */
+  failures: number
+}
+
 export interface Schedule {
   /** Short, so a bot can name it: 8 hex characters. */
   id: string
@@ -38,6 +103,9 @@ export interface Schedule {
   status: ScheduleStatus
   /** Why it ended, in a few words. */
   endedReason: string | null
+  /** A watch: the app checks this on each run, with no model, and wakes the bot only when it changes. */
+  watch: Watch | null
+  watchState: WatchState | null
   createdAt: number
   updatedAt: number
 }
@@ -52,6 +120,8 @@ const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`
 
 /** An interval in words: "every 90 minutes", "every 2 hours", "every day". */
 export const everyText = (ms: number) => {
+  // Only tests check this often (CHAT_V2_WATCH_EVERY_MS); bots' schedules are minutes apart at least.
+  if (ms < 60_000) return `every ${plural(Math.max(1, Math.round(ms / 1000)), 'second')}`
   const minutes = Math.round(ms / 60_000)
   if (minutes % (24 * 60) === 0) return minutes === 24 * 60 ? 'every day' : `every ${plural(minutes / (24 * 60), 'day')}`
   if (minutes % 60 === 0) return minutes === 60 ? 'every hour' : `every ${plural(minutes / 60, 'hour')}`

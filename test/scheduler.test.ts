@@ -215,7 +215,7 @@ const script: Script = async function* (t) {
   }
   const who = botOf(t.call)
   const said = asked(t.call)
-  const wake = /^\[Scheduled (?:wake-up|task) \w+ [^\]]*\]\n([\s\S]*)$/.exec(said)
+  const wake = /^\[(?:Scheduled (?:wake-up|task)|Watch) \w+ [^\]]*\]\n([\s\S]*)$/.exec(said)
   if (wake) {
     yield* t.text(`${who} woke: ${wake[1]}`)
     yield t.result()
@@ -230,6 +230,7 @@ const script: Script = async function* (t) {
     let m: RegExpExecArray | null
     if ((m = /^start (\w+) \| ([\s\S]+)$/.exec(line))) out.push(say(yield* t.tool('mcp__team__start_job', { bot: m[1], task: m[2], title: 'Grow X' })))
     else if ((m = /^sched (\{.+\})$/.exec(line))) out.push(say(yield* t.tool('mcp__schedule__schedule_task', JSON.parse(m[1]!))))
+    else if ((m = /^watch (\{.+\})$/.exec(line))) out.push(say(yield* t.tool('mcp__schedule__watch_for_change', JSON.parse(m[1]!))))
     else if (line === 'list') out.push(say(yield* t.tool('mcp__schedule__list_schedules', {})))
     else if ((m = /^cancel (\w+)$/.exec(line))) out.push(say(yield* t.tool('mcp__schedule__cancel_schedule', { id: m[1] })))
     else if (!line.startsWith('<')) out.push(line)
@@ -239,6 +240,13 @@ const script: Script = async function* (t) {
 }
 
 /** A fresh data folder (or `dir` as an earlier run left it: the app started again), on a clock the test moves. */
+/** The web, as watches see it in these tests: an answer per address (none: 404), and every address asked. */
+const web: { routes: Record<string, () => Response>; asked: string[] } = { routes: {}, asked: [] }
+const webFetch = async (url: string) => {
+  web.asked.push(url)
+  return web.routes[url]?.() ?? new Response('Not here', { status: 404 })
+}
+
 const setup = (dir?: string, start = at(2026, 12, 1, 12)) => {
   if (!dir) {
     dir = tempDir()
@@ -257,7 +265,7 @@ const setup = (dir?: string, start = at(2026, 12, 1, 12)) => {
   const chat = Chat.layer.pipe(Layer.provide(providers), Layer.provide(broadcaster), Layer.provide(browser))
   const jobs = Jobs.layer.pipe(Layer.provideMerge(chat), Layer.provide(providers), Layer.provide(broadcaster))
   const team = Team.layer.pipe(Layer.provide(Layer.mergeAll(chat, providers)), Layer.provide(broadcaster))
-  const scheduler = Scheduler.layerWith({ now: () => clock.now }).pipe(Layer.provide(Layer.mergeAll(team, chat, providers)), Layer.provide(broadcaster))
+  const scheduler = Scheduler.layerWith({ now: () => clock.now, fetch: webFetch }).pipe(Layer.provide(Layer.mergeAll(team, chat, providers)), Layer.provide(broadcaster))
   const runtime = ManagedRuntime.make(Layer.mergeAll(jobs, team, scheduler, providers))
   runtimes.push(runtime)
   const run = <A, E>(eff: Effect.Effect<A, E, Jobs | Chat | Db | Team | Scheduler>) => runtime.runPromise(eff)
@@ -484,6 +492,120 @@ describe('the timer never stops for good', () => {
     // Before the fix, `firing` stayed set (Effect.gen skips a JS finally on failure) and this was 0 forever.
     expect(await t.tick()).toBe(1)
     await t.until(() => t.idle(), 'the wake-up reply')
+    await t.dispose()
+  })
+})
+
+// ── Watches ─────────────────────────────────────────────────────────────────────────────────
+
+const json = (v: unknown, init: ResponseInit = {}) => new Response(JSON.stringify(v), { headers: { 'content-type': 'application/json' }, ...init })
+
+describe('watches', () => {
+  test('Tomo watches an address from its chat: checks cost no reply; a change wakes it there with what changed', async () => {
+    const api = 'https://status.test/api'
+    web.routes = { [api]: () => json({ status: 'down', note: 'deploying' }) }
+    web.asked = []
+    const t = setup()
+    await t.send(`watch {"what":"${api}","fields":["status"],"message":"Tell the user the site is back"}`)
+    await t.until(async () => (await t.idle()) && t.lastBy('Tomo') >= 1, 'the reply setting it')
+    const primary = await t.d((x) => x.primarySession())
+    const [s] = await t.schedules()
+    expect(s).toMatchObject({ botId: 'tomo', jobId: null, sessionId: primary.id, watch: { kind: 'url', url: api }, watchState: { seen: { status: 'down' }, failures: 0 }, nextRunAt: t.clock.now + 10 * MIN })
+    expect((await said(t, primary.id)).at(-1)).toContain(`Watching ${api} (${s!.id})`)
+    expect(web.asked).toEqual([api])
+
+    // A check that finds nothing new: no reply, its next check on.
+    const replies = t.replies().length
+    t.clock.now += 10 * MIN
+    expect(await t.tick()).toBe(0)
+    expect(t.replies().length).toBe(replies)
+    expect((await t.schedules())[0]).toMatchObject({ runs: 0, nextRunAt: t.clock.now + 10 * MIN, watchState: { checkedAt: t.clock.now, latest: { status: 'down' } } })
+
+    // The server is down: tried again later, further apart, never ended for it.
+    web.routes[api] = () => new Response('busy', { status: 503 })
+    t.clock.now += 10 * MIN
+    expect(await t.tick()).toBe(0)
+    expect((await t.schedules())[0]).toMatchObject({ status: 'active', nextRunAt: t.clock.now + 10 * MIN, watchState: { failures: 1, error: 'HTTP 503.' } })
+    t.clock.now += 10 * MIN
+    expect(await t.tick()).toBe(0)
+    expect((await t.schedules())[0]).toMatchObject({ status: 'active', nextRunAt: t.clock.now + 20 * MIN, watchState: { failures: 2, latest: { status: 'down' } } })
+
+    // Up: Tomo is woken in its chat with what changed, fenced off, then its own message.
+    web.routes[api] = () => json({ status: 'up' })
+    t.clock.now += 20 * MIN
+    expect(await t.tick()).toBe(1)
+    await t.until(async () => (await t.idle()) && t.lastBy('Tomo') >= 2, 'the wake-up reply')
+    const lines = await said(t, primary.id)
+    expect(lines.at(-2)).toContain(`[Watch ${s!.id} · ${api} changed`)
+    expect(lines.at(-2)).toContain('<watched>\nstatus: down → up\n</watched>\nTell the user the site is back')
+    expect(lines.at(-1)).toContain('Tomo woke:')
+    expect((await t.schedules())[0]).toMatchObject({ runs: 1, watchState: { seen: { status: 'up' }, error: null, failures: 0 } })
+    // Nothing new since: nothing more.
+    t.clock.now += 10 * MIN
+    expect(await t.tick()).toBe(0)
+    await t.dispose()
+  })
+
+  test('a worker watches a pull request: woken once its checks all finish, then when it merges, and the watch ends', async () => {
+    const pr = 'https://api.github.com/repos/acme/app/pulls/42'
+    const runs = 'https://api.github.com/repos/acme/app/commits/abc1234def/check-runs?per_page=100'
+    let state = { state: 'open', merged: false }
+    let checks: Array<{ status: string; conclusion: string | null }> = [{ status: 'in_progress', conclusion: null }]
+    web.routes = { [pr]: () => json({ ...state, draft: false, head: { sha: 'abc1234def' } }), [runs]: () => json({ check_runs: checks }) }
+    const t = setup()
+    await t.addBot({ name: 'Grower', instructions: 'Grows an X account.' })
+    const { job, thread } = await handOff(t, 'watch {"what":"https://github.com/acme/app/pull/42","message":"Look at how the PR went","every_minutes":5}')
+    const [s] = await t.schedules()
+    expect(s).toMatchObject({ jobId: job.id, sessionId: thread.id, rule: { kind: 'interval', everyMs: 5 * MIN }, watchState: { seen: { state: 'open', head: 'abc1234', checks: '1 running' } } })
+
+    // One check done, one still running: not settled, no wake.
+    checks = [{ status: 'completed', conclusion: 'success' }, { status: 'in_progress', conclusion: null }]
+    t.clock.now += 5 * MIN
+    expect(await t.tick()).toBe(0)
+    // All done: Grower wakes in its thread with how they went.
+    checks = [{ status: 'completed', conclusion: 'success' }, { status: 'completed', conclusion: 'failure' }]
+    t.clock.now += 5 * MIN
+    expect(await t.tick()).toBe(1)
+    await t.until(async () => (await t.idle()) && t.lastBy('Grower') >= 2, 'the checks wake-up')
+    expect((await said(t, thread.id)).join('\n')).toContain('checks: 1 running → 1 failed · 1 passed\n</watched>\nLook at how the PR went')
+    // Merged: woken once more, and nothing is left to watch.
+    state = { state: 'closed', merged: true }
+    t.clock.now += 5 * MIN
+    expect(await t.tick()).toBe(1)
+    await t.until(async () => (await t.idle()) && t.lastBy('Grower') >= 3, 'the merge wake-up')
+    expect((await said(t, thread.id)).join('\n')).toContain('state: open → merged')
+    expect((await t.schedules(true)).find((x) => x.id === s!.id)).toMatchObject({ status: 'done', endedReason: 'The pull request was merged.', runs: 2 })
+    await t.dispose()
+  })
+
+  test("what can't be watched is said at once; one that goes away stops, and says so once", async () => {
+    const run = 'https://api.github.com/repos/acme/app/actions/runs/77'
+    web.routes = { [run]: () => json({ status: 'completed', conclusion: 'success' }) }
+    const t = setup()
+    // Already finished: nothing to wait for, and no watch.
+    await t.send('watch {"what":"https://github.com/acme/app/actions/runs/77","message":"x"} ; watch {"what":"https://github.com/acme/app/actions/runs/78","message":"y"} ; watch {"what":"file:///etc/hosts","match":"x","message":"z"}')
+    await t.until(async () => (await t.idle()) && t.lastBy('Tomo') >= 1, 'the reply')
+    const primary = await t.d((x) => x.primarySession())
+    const reply = (await said(t, primary.id)).at(-1)!
+    expect(reply).toContain('The run finished (success). There is nothing to wait for')
+    expect(reply).toContain("Couldn't watch github.com/acme/app/actions/runs/78: HTTP 404: not found.")
+    expect(reply).toContain('Only http and https addresses can be watched.')
+    expect(await t.schedules()).toEqual([])
+
+    // Running, then gone: the watch ends, and Tomo hears it once.
+    web.routes[run] = () => json({ status: 'in_progress', conclusion: null })
+    await t.send('watch {"what":"https://github.com/acme/app/actions/runs/77","message":"Report the run"}')
+    await t.until(async () => (await t.idle()) && t.lastBy('Tomo') >= 2, 'the reply')
+    delete web.routes[run]
+    t.clock.now += 10 * MIN
+    expect(await t.tick()).toBe(1)
+    await t.until(async () => (await t.idle()) && t.lastBy('Tomo') >= 3, 'the stop')
+    const lines = await said(t, primary.id)
+    expect(lines.at(-2)).toContain('stopped watching')
+    expect(lines.at(-2)).toContain("It couldn't be checked: HTTP 404: not found. What you asked to do when it changed:\nReport the run")
+    expect((await t.schedules(true))[0]).toMatchObject({ status: 'done' })
+    t.clock.now += 10 * MIN
+    expect(await t.tick()).toBe(0)
     await t.dispose()
   })
 })

@@ -1027,7 +1027,11 @@ export class Chat extends Context.Service<
               const words = job?.approvesForUser ?? primary.approvesForUser
               if (!words) return null
               const reply = d.getMessage(request.owner.messageId)
-              const task = reply?.parentId ? (d.lineage(reply.parentId).findLast((m) => m.role === 'user')?.content ?? '') : ''
+              // A watch's wake carries values read from outside (main/watching.ts): never the user's words, so not the task.
+              const task = (reply?.parentId ? (d.lineage(reply.parentId).findLast((m) => m.role === 'user')?.content ?? '') : '').replace(
+                /<watched>[\s\S]*?<\/watched>/g,
+                '(values a watch read from outside, left out)'
+              )
               return { job: job ?? { title: session.title, summary: null }, words, primary, bot: d.botOf(session.id), task }
             })
             .pipe(Effect.orElseSucceed(() => null))
