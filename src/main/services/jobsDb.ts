@@ -3,18 +3,19 @@
 // A bot is a persistent agent; one of them is the primary (Tomo), the one the user talks to. A job
 // is one piece of work handed off (to a worker, or to Tomo itself), which the user switches between
 // as they did chats. A thread is a `sessions` row: a job's thread (kind 'shared') is a chat as
-// before, with its branches, forks, Claude Code sessions and artifacts; each bot working on a job
+// before, with its branches, forks, agent sessions and artifacts; each bot working on a job
 // has a thread of its own on it (kind 'worker'). The primary's conversation is a session too (kind
 // 'primary'): everything the user says to Tomo is a turn there, marked with `via_session_id`, and
 // bots' reports and messages to the primary arrive in it as turns of their own. Before that, each
 // turn the user sent landed in a job's thread (routed), marked the same way: the conversation is
 // read back from all those turns, old and new, in order.
 import { randomUUID } from 'node:crypto'
-import type { SQLInputValue } from 'node:sqlite'
 import type { Bot, BotPatch, Effort, Job, JobStatus, JobUsage, Message, MessageStatus, PathNode, Post, Role, Session } from '@shared/types'
 import { AVATAR_TINTS } from '@shared/bots'
 import { cleanModules, cleanRules } from '@shared/rules'
 import { isTopicStart } from '../agent/history'
+import { type Sql, parseJson } from './sql'
+import { EFFORTS } from './SettingsStore'
 
 /** The primary bot and its conversation, as the migration makes them. */
 export const PRIMARY_BOT_ID = 'tomo'
@@ -131,6 +132,7 @@ interface BotRow {
   rules: string
   playbook: string | null
   is_primary: number
+  approves_for_user?: string | null
   created_at: number
   updated_at: number
 }
@@ -149,17 +151,6 @@ interface JobRow {
   thread_id: string | null
 }
 
-const EFFORTS: readonly Effort[] = ['low', 'medium', 'high', 'xhigh', 'max']
-
-const json = <T>(raw: string | null, fallback: T): T => {
-  if (!raw) return fallback
-  try {
-    return JSON.parse(raw) as T
-  } catch {
-    return fallback
-  }
-}
-
 const toBot = (r: BotRow): Bot => ({
   id: r.id,
   name: r.name,
@@ -167,10 +158,11 @@ const toBot = (r: BotRow): Bot => ({
   instructions: r.instructions,
   model: r.model,
   effort: EFFORTS.find((e) => e === r.effort) ?? null,
-  modules: cleanModules(json<unknown>(r.modules, [])),
-  rules: cleanRules(json<unknown>(r.rules, {})),
+  modules: cleanModules(parseJson<unknown>(r.modules, [])),
+  rules: cleanRules(parseJson<unknown>(r.rules, {})),
   playbook: r.playbook,
   isPrimary: r.is_primary === 1,
+  approvesForUser: r.is_primary === 1 ? (r.approves_for_user ?? null) : null,
   createdAt: r.created_at,
   updatedAt: r.updated_at
 })
@@ -183,7 +175,7 @@ const toJob = (r: JobRow): Job => ({
   parentJobId: r.parent_job_id,
   summary: r.summary,
   approvesForUser: r.approves_for_user ?? null,
-  usage: json<JobUsage | null>(r.usage, null),
+  usage: parseJson<JobUsage | null>(r.usage, null),
   createdAt: r.created_at,
   updatedAt: r.updated_at,
   threadId: r.thread_id
@@ -193,16 +185,16 @@ const toJob = (r: JobRow): Job => ({
 const JOB_SELECT = `select j.*, (select s.id from sessions s where s.job_id = j.id and s.kind = 'shared' order by s.created_at, s.rowid limit 1) as thread_id from jobs j`
 
 /** What makeDb lends the repository. */
-export interface JobsDbDeps {
-  all: <T>(sql: string, ...params: SQLInputValue[]) => T[]
-  one: <T>(sql: string, ...params: SQLInputValue[]) => T | undefined
-  run: (sql: string, ...params: SQLInputValue[]) => { changes: number | bigint }
-  transaction: <A>(f: () => A) => A
+export interface JobsDbDeps extends Sql {
+  unreferenced: (paths: string[], sessions: string[]) => { files: string[]; agentSessions: string[] }
   getSession: (id: string) => Session | undefined
   createSession: (input: { title: string; model: string | null; systemPrompt: string | null; forkedFromSessionId: string | null }) => Session
   forkSession: (sessionId: string, messageId: string) => Session
   deleteSession: (id: string) => { files: string[]; agentSessions: string[] }
   activePath: (session: Session) => PathNode[]
+  activeLeaf: (session: Session) => string
+  activeIds: (session: Session) => string[]
+  pathNodes: (session: Session, ids: string[]) => PathNode[]
   insertMessage: (m: NewMessage) => Message
   getMessage: (id: string) => Message | undefined
 }
@@ -222,7 +214,7 @@ export interface NewMessage {
 /** The primary's conversation shows this many of its latest turns. */
 export const PRIMARY_TURNS = 80
 
-export const makeJobsDb = ({ all, one, run, transaction, getSession, createSession, forkSession, deleteSession, activePath, insertMessage, getMessage }: JobsDbDeps) => {
+export const makeJobsDb = ({ all, one, run, transaction, unreferenced, getSession, createSession, forkSession, deleteSession, activePath, activeLeaf, activeIds, pathNodes, insertMessage, getMessage }: JobsDbDeps) => {
   const primaryBot = (): Bot => {
     const row = one<BotRow>('select * from bots where is_primary = 1')
     if (row) return toBot(row)
@@ -264,6 +256,22 @@ export const makeJobsDb = ({ all, one, run, transaction, getSession, createSessi
     return row?.job_id ? getJob(row.job_id) : undefined
   }
 
+  /** A new open job's row; returns its id. */
+  const insertJob = (title: string, ownerBotId: string, parentJobId: string | null): string => {
+    const id = randomUUID()
+    const now = Date.now()
+    run(
+      `insert into jobs (id, title, status, owner_bot_id, parent_job_id, created_at, updated_at) values (?, ?, 'open', ?, ?, ?, ?)`,
+      id,
+      title,
+      ownerBotId,
+      parentJobId,
+      now,
+      now
+    )
+    return id
+  }
+
   /**
    * A new job and its shared thread, owned by `botId`. The thread is answered by `threadBotId`
    * (the owner, unless said otherwise: a job handed to a worker keeps the primary on its thread).
@@ -275,17 +283,7 @@ export const makeJobsDb = ({ all, one, run, transaction, getSession, createSessi
     threadBotId?: string
   }): { job: Job; thread: Session } =>
     transaction(() => {
-      const id = randomUUID()
-      const now = Date.now()
-      run(
-        `insert into jobs (id, title, status, owner_bot_id, parent_job_id, created_at, updated_at) values (?, ?, 'open', ?, ?, ?, ?)`,
-        id,
-        input.title,
-        input.botId,
-        input.parentJobId ?? null,
-        now,
-        now
-      )
+      const id = insertJob(input.title, input.botId, input.parentJobId ?? null)
       const thread = createSession({ title: input.title, model: null, systemPrompt: null, forkedFromSessionId: null })
       run(`update sessions set job_id = ?, bot_id = ?, kind = 'shared' where id = ?`, id, input.threadBotId ?? input.botId, thread.id)
       return { job: getJob(id)!, thread: getSession(thread.id)! }
@@ -302,9 +300,6 @@ export const makeJobsDb = ({ all, one, run, transaction, getSession, createSessi
       run(`update sessions set job_id = ?, bot_id = ?, kind = 'worker' where id = ?`, jobId, botId, s.id)
       return getSession(s.id)
     })
-
-  /** The message the active path of a thread ends on (its root when empty). */
-  const leafOf = (session: Session) => activePath(session).at(-1)?.message.id ?? session.rootId
 
   const seqOf = (messageId: string) => one<{ seq: number }>('select seq from messages where id = ?', messageId)?.seq ?? 0
 
@@ -323,7 +318,7 @@ export const makeJobsDb = ({ all, one, run, transaction, getSession, createSessi
       const thread = getSession(input.threadId)!
       const message = insertMessage({
         sessionId: thread.id,
-        parentId: leafOf(thread),
+        parentId: activeLeaf(thread),
         role: 'assistant',
         content: input.text,
         status: 'complete',
@@ -344,7 +339,7 @@ export const makeJobsDb = ({ all, one, run, transaction, getSession, createSessi
   }
 
 
-  /** Deletes a job and its threads; returns the files and Claude Code sessions nothing else needs. */
+  /** Deletes a job and its threads; returns the files and agent sessions nothing else needs. */
   const deleteJob = (id: string): { files: string[]; agentSessions: string[] } =>
     transaction(() => {
       const files: string[] = []
@@ -361,7 +356,7 @@ export const makeJobsDb = ({ all, one, run, transaction, getSession, createSessi
 
   /**
    * Takes a user turn and everything under it (its replies, and anything after) out of its thread.
-   * Returns the files and Claude Code sessions nothing else refers to.
+   * Returns the files and agent sessions nothing else refers to.
    */
   const removeTurn = (messageId: string): { files: string[]; agentSessions: string[] } =>
     transaction(() => {
@@ -383,15 +378,12 @@ export const makeJobsDb = ({ all, one, run, transaction, getSession, createSessi
         `update messages set active_child_id = (select id from messages c where c.parent_id = messages.id order by c.seq desc limit 1) where id = ?`,
         target.parent_id
       )
-      return {
-        files: paths.filter((p) => !one('select 1 from attachments where path = ?', p)),
-        agentSessions: sessions.filter((s) => !one('select 1 from messages where agent_session = ?', s))
-      }
+      return unreferenced(paths, sessions)
     })
 
   /**
    * New topic in the primary's conversation: a divider (agent/history.ts isTopicStart) after which
-   * its next reply starts a fresh Claude Code session. It goes after the reply on show, running or
+   * its next reply starts a fresh agent session. It goes after the reply on show, running or
    * not; turns waiting at the end for a reply (held while one ran) go after it, so they open the
    * new topic. `carry` is what the fresh session is handed (nothing yet). The conversation's memory
    * is read afresh too. Returns the divider, or null when there is nothing to divide (an empty
@@ -455,13 +447,17 @@ export const makeJobsDb = ({ all, one, run, transaction, getSession, createSessi
     for (const sessionId of new Set(sent.map((m) => m.session_id))) {
       const session = getSession(sessionId)
       if (!session) continue
-      const path = activePath(session)
+      // Only the turns sent here and the replies under them are read, not the whole conversation.
+      const ids = activeIds(session)
+      const wanted = ids.flatMap((id, i) => (order.has(id) ? [id, ...(ids[i + 1] ? [ids[i + 1]!] : [])] : []))
+      const nodes = new Map(pathNodes(session, [...new Set(wanted)]).map((n) => [n.message.id, n]))
       let floor = 0
-      path.forEach((node, i) => {
-        const own = order.get(node.message.id)
-        if (own === undefined) return
+      ids.forEach((id, i) => {
+        const own = order.get(id)
+        const node = nodes.get(id)
+        if (own === undefined || !node) return
         const seq = session.kind === 'primary' ? (floor = Math.max(floor, own)) : own
-        const next = path[i + 1]
+        const next = ids[i + 1] === undefined ? undefined : nodes.get(ids[i + 1]!)
         const answered = node.message.role === 'user' && next?.message.role === 'assistant' && !next.message.post
         // A bot's report or message here, and the primary's answer to it, are about the bot's job.
         const jobId = session.kind === 'primary' && node.message.authorBotId && node.message.post?.kind !== 'topic' ? (jobOfTurn(node.message.id)?.id ?? null) : null
@@ -535,7 +531,8 @@ export const makeJobsDb = ({ all, one, run, transaction, getSession, createSessi
       transaction(() => {
         const old = primaryBot()
         if (old.id === id || !getBot(id)) return
-        run('update bots set is_primary = 0, updated_at = ? where id = ?', Date.now(), old.id)
+        // Words letting a primary approve for the user were said to that bot: they don't pass to another.
+        run('update bots set is_primary = 0, approves_for_user = null, updated_at = ? where id = ?', Date.now(), old.id)
         run('update bots set is_primary = 1, updated_at = ? where id = ?', Date.now(), id)
         run(`update sessions set bot_id = ? where kind = 'primary' or (kind = 'shared' and bot_id = ?)`, id, old.id)
       }),
@@ -557,8 +554,6 @@ export const makeJobsDb = ({ all, one, run, transaction, getSession, createSessi
     setPostState: (messageId: string, state: Post['state']) => {
       run('update messages set post_state = ? where id = ?', state, messageId)
     },
-    /** The newest message's place in a thread, for reading what came after it. */
-    lastSeq: (threadId: string): number => one<{ s: number | null }>('select max(seq) as s from messages where session_id = ?', threadId)?.s ?? 0,
     seqOf,
     jobOfTurn,
     /**
@@ -665,6 +660,10 @@ export const makeJobsDb = ({ all, one, run, transaction, getSession, createSessi
     setJobApprover: (id: string, words: string | null) => {
       run('update jobs set approves_for_user = ? where id = ?', words, id)
     },
+    /** Lets Tomo approve for the user everywhere, new jobs and threads included (their words), or stops it (null). */
+    setStandingApprover: (words: string | null) => {
+      run('update bots set approves_for_user = case when id = ? then ? else null end', primaryBot().id, words)
+    },
     /** Renames a job and its threads. */
     renameJob: (id: string, title: string) =>
       transaction(() => {
@@ -689,17 +688,7 @@ export const makeJobsDb = ({ all, one, run, transaction, getSession, createSessi
         const source = getSession(sessionId)!
         const fork = forkSession(sessionId, messageId)
         const parent = source.jobId ? getJob(source.jobId) : undefined
-        const id = randomUUID()
-        const now = Date.now()
-        run(
-          `insert into jobs (id, title, status, owner_bot_id, parent_job_id, created_at, updated_at) values (?, ?, 'open', ?, ?, ?, ?)`,
-          id,
-          fork.title,
-          source.botId ?? primaryBot().id,
-          parent?.id ?? null,
-          now,
-          now
-        )
+        const id = insertJob(fork.title, source.botId ?? primaryBot().id, parent?.id ?? null)
         const bot = source.botId ?? primaryBot().id
         run(`update sessions set job_id = ?, bot_id = ?, kind = 'shared' where id = ?`, id, bot, fork.id)
         // The copies were made before the fork had a bot to sign them with.
@@ -718,5 +707,3 @@ export const makeJobsDb = ({ all, one, run, transaction, getSession, createSessi
     pruneOrphanJobs: (): number => Number(run('delete from jobs where not exists (select 1 from sessions s where s.job_id = jobs.id)').changes)
   }
 }
-
-export type JobsDb = ReturnType<typeof makeJobsDb>

@@ -1,6 +1,6 @@
 <script lang="ts">
-  // Settings › Usage: what Anthropic reports for the account (a Claude plan's windows and extra
-  // usage, or an API key's dollars), replies paused at a limit, and the current job's use and estimated share.
+  // Settings › Usage: what OpenAI reports for the account (a plan's windows when reported,
+  // or an API key's dollars), replies paused at a limit, and the current job's use and estimated share.
   // Opening it reads the meter again; nothing is polled.
   import { onDestroy, onMount } from 'svelte'
   import { extraLine, formatMoney, formatPercent, jobUsageLine, limitName, noticeText, resetPhrase, shareLabel, tone, whenPhrase } from '@shared/usage'
@@ -39,7 +39,7 @@
     <p class="mb-5 text-fg-3">Loading…</p>
   {:else if v.auth === 'apiKey'}
     <p class="mb-5 max-w-[60ch] text-fg-3">
-      Replies run on your API key and are billed by the token. These are Claude Code's estimates at API prices; the Anthropic Console has the bill, and its spend limits are the
+      Replies run on your API key and are billed by the token. These are Tomo's estimates at API prices; the OpenAI Platform has the bill, and its spend limits are the
       way to cap it.
     </p>
     <div class="group-card">
@@ -47,12 +47,12 @@
       <div class="srow"><div class="l"><b>Last 7 days</b></div><span class="font-label text-[13px] tabular-nums">{formatMoney(v.cost.week)}</span></div>
       <div class="srow"><div class="l"><b>This month</b></div><span class="font-label text-[13px] tabular-nums">{formatMoney(v.cost.month)}</span></div>
     </div>
-    <a href="https://console.anthropic.com/settings/limits" target="_blank" rel="noreferrer" class="mx-0.5 inline-flex items-center gap-1 text-[12.5px] text-fg-3 hover:text-fg"
-      >Spend limits in the Console <Icon name="external" size={11} /></a
+    <a href="https://platform.openai.com/settings/organization/limits" target="_blank" rel="noreferrer" class="mx-0.5 inline-flex items-center gap-1 text-[12.5px] text-fg-3 hover:text-fg"
+      >Spend limits on the Platform <Icon name="external" size={11} /></a
     >
   {:else}
     <p class="mb-5 max-w-[60ch] text-fg-3">
-      Your plan's limits, as Anthropic reports them. Tomo sets no budget of its own: when a limit is reached, a reply pauses with its work saved and goes on by itself once the
+      Your plan's limits, as OpenAI reports them. Tomo sets no budget of its own: when a limit is reached, a reply pauses with its work saved and goes on by itself once the
       limit resets.
     </p>
 
@@ -84,7 +84,7 @@
         </div>
       {:else}
         <div class="srow text-[13px] text-fg-3">
-          {v.limits === false ? "Anthropic doesn't report plan limits for this sign-in." : v.error ? `Couldn't read usage: ${v.error}` : 'Nothing reported yet.'}
+          {v.limits === false ? "OpenAI doesn't report plan limits to apps. ChatGPT Settings › Usage shows how much is left." : v.error ? `Couldn't read usage: ${v.error}` : 'Nothing reported yet.'}
         </div>
       {/each}
       {#if v.error && v.windows.length > 0}
@@ -120,7 +120,7 @@
           <b class="truncate">{job.title}</b>
           <span>
             {job.usage && job.usage.replies > 0 ? `${jobUsageLine(job.usage)} over ${job.usage.replies} ${job.usage.replies === 1 ? 'reply' : 'replies'}, at API prices.` : 'Nothing used yet.'}
-            {#if shares.length > 0}Its share is an estimate: Anthropic reports usage per account, so each rise is split across the replies that ran then, by what they'd cost.{/if}
+            {#if shares.length > 0}Its share is an estimate: OpenAI reports usage per account, so each rise is split across the replies that ran then, by what they'd cost.{/if}
           </span>
         </div>
         {#if shares.length > 0}
@@ -152,40 +152,6 @@
 </section>
 
 <style>
-  .group-card {
-    margin-bottom: 16px;
-    border-radius: var(--r-card);
-    background: var(--glass-bg);
-    box-shadow:
-      inset 0 1px 0 var(--glass-edge),
-      0 0 0 1px var(--glass-ring),
-      var(--shadow-sm);
-  }
-  .srow {
-    display: flex;
-    align-items: center;
-    gap: 24px;
-    padding: 13px 16px;
-    border-top: 1px solid var(--line);
-  }
-  .srow:first-child {
-    border-top: 0;
-  }
-  .l {
-    display: block;
-    flex: 1;
-    min-width: 0;
-  }
-  .l :global(b) {
-    display: block;
-    font-weight: 500;
-  }
-  .l > span {
-    display: block;
-    margin-top: 1px;
-    font-size: 12.5px;
-    color: var(--fg-3);
-  }
   .warn {
     background: var(--danger-wash);
     box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--danger) 22%, transparent);

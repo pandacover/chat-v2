@@ -43,9 +43,7 @@ export const handleProtocols = (runtime: ManagedRuntime.ManagedRuntime<Attachmen
     const id = new URL(request.url).pathname.replace(/^\//, '')
     const html = artifacts.get(id)
     if (!html) return new Response('Artifact expired; reopen it from the chat.', { status: 404 })
-    return new Response(html, {
-      headers: { 'content-type': 'text/html; charset=utf-8', 'content-security-policy': ARTIFACT_CSP }
-    })
+    return new Response(html, { headers: { 'content-type': 'text/html; charset=utf-8', 'content-security-policy': ARTIFACT_CSP } })
   })
 
   protocol.handle('attachment', async (request) => {

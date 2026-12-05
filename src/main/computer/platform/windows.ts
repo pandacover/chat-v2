@@ -2,9 +2,9 @@ import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
-import { basename, extname, join } from 'node:path'
+import { join } from 'node:path'
 import { HOST_CS, HOST_PS1 } from './hostSource'
-import type { FileHit, FocusedControl, Platform, PointHit, ScreenRect, SearchQuery, Screenshot, UiElement, WindowInfo } from './types'
+import { type FocusedControl, type Platform, type PointHit, type ScreenRect, type SearchQuery, type Screenshot, type UiElement, type WindowInfo, fileHit } from './types'
 
 interface HostWindow {
   title: string
@@ -73,6 +73,9 @@ export const hostTimeout = (method: string, params: Record<string, unknown> = {}
   return 15_000
 }
 
+/** How long the host may take to start and say it is ready, its first C# compile included. */
+export const HOST_READY_MS = 60_000
+
 export class HostTimeout extends Error {
   override readonly name = 'HostTimeout'
 }
@@ -84,7 +87,12 @@ export class HostTimeout extends Error {
  */
 export const makeHostChannel = (
   write: (line: string) => void,
-  opts: { timeout?: (method: string, params: Record<string, unknown>) => number; onTimeout?: (method: string) => void } = {}
+  opts: {
+    timeout?: (method: string, params: Record<string, unknown>) => number
+    onTimeout?: (method: string) => void
+    /** How long the host may take to say it is ready (it compiles its C# the first time). */
+    readyTimeoutMs?: number
+  } = {}
 ) => {
   const timeoutOf = opts.timeout ?? hostTimeout
   let nextId = 1
@@ -97,6 +105,16 @@ export const makeHostChannel = (
   })
   ready.catch(() => {}) // surfaced through call()
   let dead: Error | null = null
+  let isReady = false
+  // A host that runs but never says it is ready (a compile held up by antivirus, a load that
+  // blocks) used to hold every call forever, since a call's own timer starts after `ready`.
+  const readyMs = opts.readyTimeoutMs ?? HOST_READY_MS
+  const readyTimer = setTimeout(() => {
+    if (isReady || dead) return
+    fail(new HostTimeout(`The Windows control host didn't start within ${Math.round(readyMs / 1000)} s, so it was restarted. Try again.`))
+    opts.onTimeout?.('start')
+  }, readyMs)
+  readyTimer.unref?.()
 
   const onLine = (raw: string) => {
     const line = raw.trim()
@@ -107,7 +125,11 @@ export const makeHostChannel = (
     } catch {
       return
     }
-    if (msg.ready) return void markReady()
+    if (msg.ready) {
+      isReady = true
+      clearTimeout(readyTimer)
+      return void markReady()
+    }
     const p = msg.id != null ? pending.get(msg.id) : undefined
     if (!p) return
     pending.delete(msg.id!)
@@ -119,6 +141,7 @@ export const makeHostChannel = (
 
   /** The host is gone: fail everything waiting. */
   const fail = (e: Error) => {
+    clearTimeout(readyTimer)
     dead = e
     failReady(e)
     for (const p of pending.values()) p.reject(e)
@@ -308,18 +331,14 @@ export const makeWindowsPlatform = (opts: {
     },
     search: async (q) => {
       const rows = await call<Array<Record<string, unknown>>>('sql', { query: buildSearchSql(q) })
-      return rows.map((r): FileHit => {
-        const path = String(r['SYSTEM.ITEMPATHDISPLAY'] ?? '')
-        const folder = r['SYSTEM.ITEMTYPE'] === 'Directory'
-        return {
-          path,
-          name: basename(path),
-          kind: folder ? 'folder' : 'file',
-          ext: folder ? '' : extname(path).slice(1).toLowerCase(),
-          modified: (r['SYSTEM.DATEMODIFIED'] as string | null) ?? null,
-          size: folder ? null : ((r['SYSTEM.SIZE'] as number | null) ?? null)
-        }
-      })
+      return rows.map((r) =>
+        fileHit(
+          String(r['SYSTEM.ITEMPATHDISPLAY'] ?? ''),
+          r['SYSTEM.ITEMTYPE'] === 'Directory',
+          (r['SYSTEM.DATEMODIFIED'] as string | null) ?? null,
+          (r['SYSTEM.SIZE'] as number | null) ?? null
+        )
+      )
     },
     open: async (target) => void (await call('open', { target })),
     reveal: async (path) => void (await call('reveal', { path })),

@@ -606,7 +606,7 @@ describe('tools', () => {
       ['ask_approval', 'clear_highlight', 'click', 'drag', 'find_files', 'focus_window', 'list_windows', 'look_at_screen', 'move_mouse', 'open', 'press_keys', 'remember', 'reveal_file', 'scroll', 'teach_step', 'type_text', 'ui_elements', 'wait'].sort()
     )
     for (const t of tools) {
-      expect(String(t._meta?.['anthropic/searchHint'] ?? '').length).toBeGreaterThan(5)
+      expect(String(t._meta?.['tomo/searchHint'] ?? '').length).toBeGreaterThan(5)
       expect(t._meta?.['anthropic/alwaysLoad']).toBeUndefined()
     }
   })
@@ -666,9 +666,9 @@ describe('what the driver gets', () => {
   })
 
   test('effort: low for the fast models, medium for Opus', () => {
-    expect(effortFor('claude-sonnet-5-5')).toBe('low')
-    expect(effortFor('claude-haiku-5-5')).toBe('low')
-    expect(effortFor('claude-opus-5-5')).toBe('medium')
+    expect(effortFor('gpt-6.2-sol')).toBe('low')
+    expect(effortFor('gpt-6-luna')).toBe('low')
+    expect(effortFor('gpt-6.2-astra')).toBe('medium')
   })
 
   test('built-in calls get readable step lines', () => {

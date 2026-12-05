@@ -152,6 +152,16 @@ export const makeElectronOverlay = (opts: ElectronOverlayOptions = {}): Electron
     w.setContentProtection(true)
     // A fresh renderer starts from what main last sent.
     w.webContents.on('did-finish-load', () => w.webContents.send('computer-overlay:state', state))
+    // A crashed overlay page can't hear Escape or its controls, so it must stop taking the mouse
+    // (in Point mode it takes the whole screen's), or the user can't click anything until Tomo quits.
+    const letGo = () => {
+      pointOn = null
+      hits = []
+      take(false, false)
+    }
+    w.webContents.on('render-process-gone', letGo)
+    w.webContents.on('did-fail-load', letGo)
+    w.on('unresponsive', letGo)
     w.on('closed', () => {
       if (win !== w) return
       win = null

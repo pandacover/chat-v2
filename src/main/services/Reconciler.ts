@@ -2,9 +2,9 @@
 // the plan as one revision, log the run), the idle check that starts one at most once a day, and
 // Run now from Settings. The planning is pure, in reconciler.ts; the model sits behind
 // ReconcilerModel so tests can use a fake.
-import { Cause, Context, Effect, Layer } from 'effect'
+import { Context, Effect, Layer } from 'effect'
 import type { ReconcilerRun, Settings } from '@shared/types'
-import { type DbError, InvalidInput, errorMessage } from '../errors'
+import { type DbError, InvalidInput, errorMessage, quiet } from '../errors'
 import { Agent, type Auth } from '../agent/driver'
 import { JOBS_PER_RUN, RECONCILER_INSTRUCTIONS, dueToRun, parseReconcileReply, reconcilePrompt } from '../reconciler'
 import { Broadcaster } from './Chat'
@@ -100,7 +100,7 @@ export class Reconciler extends Context.Service<
 
       const authFor = (settings: Settings) =>
         settings.auth === 'apiKey'
-          ? settingsStore.apiKey('anthropic').pipe(Effect.map((key): Auth => ({ kind: 'apiKey', key })))
+          ? settingsStore.apiKey('openai').pipe(Effect.map((key): Auth => ({ kind: 'apiKey', key })))
           : Effect.succeed<Auth>({ kind: 'login' })
 
       const run = (trigger: 'idle' | 'manual') =>
@@ -140,17 +140,10 @@ export class Reconciler extends Context.Service<
         }))
         const due = dueToRun({ now: Date.now(), startedAt, memoryOn: !!settings?.memoryModel, ...s })
         if (due.due) yield* run('idle')
-      }).pipe(
-        Effect.catchCause((cause) =>
-          Cause.hasInterruptsOnly(cause) ? Effect.void : Effect.logWarning(`Memory review failed: ${errorMessage(Cause.squash(cause))}`)
-        )
-      )
+      }).pipe(quiet('Memory review failed', undefined))
       yield* Effect.forkScoped(Effect.forever(Effect.sleep(TICK).pipe(Effect.andThen(tick))))
 
-      return Reconciler.of({
-        runNow: run('manual'),
-        running: Effect.sync(() => running)
-      })
+      return Reconciler.of({ runNow: run('manual'), running: Effect.sync(() => running) })
     })
   )
 }

@@ -2,9 +2,14 @@ import { openAsBlob } from 'node:fs'
 import { basename } from 'node:path'
 import { Context, Effect, Layer } from 'effect'
 import { type ConfigError, InvalidInput, type MissingApiKey, ProviderError, errorMessage } from '../errors'
+import { requestWithRetry } from '../http'
 import { SettingsStore } from './SettingsStore'
 
 const MAX_AUDIO_BYTES = 100 * 1024 * 1024
+/** One try at transcribing a voice note (seconds of speech). */
+const VOICE_TIMEOUT_MS = 2 * 60_000
+/** One try at transcribing a saved file, which can be a long video. */
+const FILE_TIMEOUT_MS = 30 * 60_000
 
 /** A word (or a sound, like laughter) Scribe heard, with when it was said, in seconds. */
 export interface TimedWord {
@@ -41,8 +46,12 @@ export class ElevenLabs extends Context.Service<
     Effect.gen(function* () {
       const settings = yield* SettingsStore
 
-      /** Posts `form` (with the model and language from Settings added) to Scribe; its JSON reply. */
-      const post = Effect.fn('ElevenLabs.post')(function* (form: FormData) {
+      /**
+       * Posts `form` (with the model and language from Settings added) to Scribe; its JSON reply.
+       * A transcription is safe to ask for again, so a dropped connection, a time-out (`timeoutMs` per
+       * try), 429 and 5xx are tried again (http.ts).
+       */
+      const post = Effect.fn('ElevenLabs.post')(function* (form: FormData, timeoutMs: number) {
         const key = yield* settings.apiKey('elevenlabs')
         const config = yield* settings.get
         form.append('model_id', config.sttModel)
@@ -50,16 +59,19 @@ export class ElevenLabs extends Context.Service<
 
         const res = yield* Effect.tryPromise({
           try: (signal) =>
-            fetch(`${process.env.ELEVENLABS_BASE_URL ?? 'https://api.elevenlabs.io'}/v1/speech-to-text`, {
-              method: 'POST',
-              headers: { 'xi-api-key': key },
-              body: form,
-              signal
-            }),
-          catch: (cause) =>
-            new ProviderError({ provider: 'ElevenLabs', message: `Could not reach ElevenLabs: ${errorMessage(cause)}` })
+            requestWithRetry(
+              (attempt) =>
+                fetch(`${process.env.ELEVENLABS_BASE_URL ?? 'https://api.elevenlabs.io'}/v1/speech-to-text`, {
+                  method: 'POST',
+                  headers: { 'xi-api-key': key },
+                  body: form,
+                  signal: attempt
+                }),
+              { timeoutMs, signal }
+            ),
+          catch: (cause) => new ProviderError({ provider: 'ElevenLabs', message: `Could not reach ElevenLabs: ${errorMessage(cause)}` })
         })
-        const body = yield* Effect.promise(() => res.text().catch(() => ''))
+        const body = res.text
         let json: any = null
         try {
           json = JSON.parse(body)
@@ -68,8 +80,7 @@ export class ElevenLabs extends Context.Service<
         }
         if (!res.ok) {
           const detail = json?.detail
-          const message =
-            (typeof detail === 'string' ? detail : (detail?.message ?? detail?.[0]?.msg)) ?? body.slice(0, 300)
+          const message = (typeof detail === 'string' ? detail : (detail?.message ?? detail?.[0]?.msg)) ?? body.slice(0, 300)
           return yield* new ProviderError({
             provider: 'ElevenLabs',
             status: res.status,
@@ -85,7 +96,7 @@ export class ElevenLabs extends Context.Service<
         const form = new FormData()
         form.append('tag_audio_events', 'false')
         form.append('file', new Blob([audio], { type: mime }), `recording.${extensionFor(mime)}`)
-        const json = yield* post(form)
+        const json = yield* post(form, VOICE_TIMEOUT_MS)
         const text = typeof json?.text === 'string' ? json.text : (json?.transcripts?.[0]?.text ?? '')
         return String(text).trim()
       })
@@ -100,7 +111,7 @@ export class ElevenLabs extends Context.Service<
         form.append('diarize', 'true')
         form.append('tag_audio_events', 'true')
         form.append('file', file, basename(path))
-        const json = yield* post(form)
+        const json = yield* post(form, FILE_TIMEOUT_MS)
         const words: TimedWord[] = Array.isArray(json?.words)
           ? json.words.map((w: any) => ({
               text: String(w?.text ?? ''),

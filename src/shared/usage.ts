@@ -1,5 +1,5 @@
 // Account usage, as the main process reports it to the renderer (src/main/usage). Tomo sets no
-// budgets of its own: it shows what Anthropic reports (a Claude plan's windows, or an API key's
+// budgets of its own: it shows what OpenAI reports (a ChatGPT plan's windows, or an API key's
 // dollars), pauses a reply at a limit until it resets, and warns before work moves onto extra usage.
 
 /**
@@ -12,7 +12,7 @@ export type WindowId = string
 export interface UsageWindow {
   id: WindowId
   label: string
-  /** Share of the window used, 0-100; null when Anthropic didn't say. */
+  /** Share of the window used, 0-100; null when OpenAI didn't say. */
   percent: number | null
   /** When the window resets (ms since the epoch). */
   resetsAt: number | null
@@ -20,7 +20,7 @@ export interface UsageWindow {
   at: number
 }
 
-/** Extra usage (Anthropic's overage): spend past the plan's limits, up to a monthly limit. */
+/** Extra usage (the provider's overage): spend past the plan's limits, up to a monthly limit. */
 export interface ExtraUsage {
   enabled: boolean
   /** In the currency's major units (dollars); null when there is no limit. */
@@ -70,7 +70,7 @@ export interface CostSummary {
 
 export interface UsageView {
   auth: 'login' | 'apiKey'
-  /** Anthropic reports plan limits for this sign-in; null until it has been asked. */
+  /** OpenAI reports plan limits for this sign-in; null until it has been asked. */
   limits: boolean | null
   /** 'pro', 'max', 'team', 'enterprise'. */
   plan: string | null
@@ -80,7 +80,7 @@ export interface UsageView {
   warning: OverageWarning | null
   pauses: UsagePause[]
   cost: CostSummary
-  /** When Anthropic's usage meter was last read. */
+  /** When OpenAI's usage meter was last read. */
   checkedAt: number | null
   /** Why the last read failed. */
   error: string | null
@@ -110,7 +110,7 @@ export interface UsageShare {
   /** How full the window is now. */
   total: number | null
   resetsAt: number | null
-  /** Always true: Anthropic reports usage per account, not per request. */
+  /** Always true: OpenAI reports usage per account, not per request. */
   estimate: true
 }
 

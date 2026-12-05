@@ -28,7 +28,7 @@ jobs:
       - name: Quit the app
         run: bun scripts/quit-smoke.ts
       # The installer's app bundle (Apple silicon only), unpublished, to check it is signed and
-      # ships the Claude Code binary. Ad-hoc: branches and forks have no access to the release
+      # ships nothing outside app.asar. Ad-hoc: branches and forks have no access to the release
       # certificate (release.yml checks the self-signed signature).
       - name: Package the app (no installers)
         run: bunx electron-builder --mac dir --arm64 --publish never

@@ -11,15 +11,15 @@
 // (`start`), not one per missed time, and the next run is worked out from then (scheduler.ts).
 import { Cause, Context, Effect, Layer } from 'effect'
 import { MAX_ACTIVE_PER_BOT, type Schedule, ruleText } from '@shared/schedules'
-import type { Bot, Job, Session } from '@shared/types'
-import { type DbError, errorMessage } from '../errors'
+import type { Bot, Session } from '@shared/types'
+import { type DbError, errorMessage, quiet } from '../errors'
 import { type ScheduleDeps, type ScheduleInput, type ScheduleResult, scheduleModule } from '../agent/schedule'
 import { SELF_NAMES } from '../agent/team'
 import type { RunContext } from '../agent/module'
 import { afterRun, localTime, planSchedule, readTime } from '../scheduler'
 import { Broadcaster, Chat } from './Chat'
 import { Db, type DbApi } from './Db'
-import { Team } from './Team'
+import { Team, findBot, jobFor } from './Team'
 
 /** The longest the timer waits before it looks again, while any schedule is active. */
 export const CHECK_MS = 60_000
@@ -28,7 +28,6 @@ const LIST_CHARS = 160
 /** The longest message a schedule keeps. */
 export const MESSAGE_CHARS = 4000
 
-const same = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase()
 const cut = (s: string, n: number) => {
   const line = s.replace(/\s+/g, ' ').trim()
   return line.length > n ? `${line.slice(0, n - 1).trimEnd()}…` : line
@@ -54,8 +53,6 @@ export class Scheduler extends Context.Service<
     readonly list: (filter?: { jobId?: string | null; all?: boolean }) => Effect.Effect<Schedule[], DbError>
     /** Cancels a schedule; null when there is none by that id. */
     readonly cancel: (id: string, reason?: string) => Effect.Effect<Schedule | null, DbError>
-    /** Cancels a job's active schedules (the job was finished); returns how many. */
-    readonly cancelForJob: (jobId: string, reason: string) => Effect.Effect<number, DbError>
   }
 >()('chat-v2/Scheduler') {
   static readonly layerWith = (options: SchedulerOptions = {}) =>
@@ -110,20 +107,16 @@ export class Scheduler extends Context.Service<
           firing = true
           let ran = 0
           let touched = false
-          try {
+          // Not a JS try/finally: Effect.gen never runs one when a yielded effect fails, so a failed
+          // read of due schedules would leave `firing` set and stop every later tick for good.
+          yield* Effect.gen(function* () {
             for (const s of yield* db.use((d) => d.dueSchedules(now()))) {
               if (closed) break
-              const done = yield* fire(s).pipe(
-                Effect.catchCause((cause) =>
-                  Cause.hasInterruptsOnly(cause) ? Effect.succeed(false) : Effect.logWarning(`Schedule ${s.id} failed: ${errorMessage(Cause.squash(cause))}`).pipe(Effect.as(false))
-                )
-              )
+              const done = yield* fire(s).pipe(quiet(`Schedule ${s.id} failed`, false))
               touched = true
               if (done) ran++
             }
-          } finally {
-            firing = false
-          }
+          }).pipe(Effect.ensuring(Effect.sync(() => void (firing = false))))
           if (touched) changed()
           return ran
         }).pipe(
@@ -147,12 +140,6 @@ export class Scheduler extends Context.Service<
             const me = d.botOf(ctx.sessionId)
             return { session, me, place: placeOf(session?.kind), bots: d.listBots() }
           })
-        const findBot = (bots: readonly Bot[], name: string) => bots.find((b) => b.id === name || same(b.name, name)) ?? null
-        const jobFor = (d: DbApi, ctx: RunContext, thread: string | undefined): Job | null => {
-          if (!thread?.trim()) return ctx.jobId ? (d.getJob(ctx.jobId) ?? null) : null
-          const t = thread.trim()
-          return d.getJob(t) ?? d.listJobs().find((j) => same(j.title, t)) ?? null
-        }
         const names = (bots: readonly Bot[]) => new Map(bots.map((b) => [b.id, b.name]))
         const line = (s: Schedule, bots: ReadonlyMap<string, string>, jobs: ReadonlyMap<string, string>) =>
           `- ${s.id} · ${bots.get(s.botId) ?? 'a bot'}${s.newJob ? ` · opens a new job “${s.title ?? cut(s.message, 40)}” each run` : s.jobId ? ` · on “${jobs.get(s.jobId) ?? s.jobId}” [job ${s.jobId}]` : ''} · ${ruleText(s, localTime)} · next ${s.nextRunAt ? localTime(s.nextRunAt) : 'none'} · ran ${s.runs}×${s.lastError ? ` · last run failed: ${s.lastError}` : ''}\n  “${cut(s.message, LIST_CHARS)}”`
@@ -281,15 +268,6 @@ export class Scheduler extends Context.Service<
               changed()
               arm()
               return ended
-            }),
-          cancelForJob: (jobId, reason) =>
-            Effect.gen(function* () {
-              const n = yield* db.use((d) => d.cancelJobSchedules(jobId, reason, now()))
-              if (n > 0) {
-                changed()
-                arm()
-              }
-              return n
             })
         })
       })

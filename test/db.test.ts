@@ -168,7 +168,7 @@ describe('unread threads', () => {
     const raw = new DatabaseSync(file)
     raw.exec(
       `alter table sessions drop column read_at; alter table sessions drop column activity_at;
-       alter table attachments drop column video; alter table attachments drop column transcript; alter table jobs drop column approves_for_user;
+       alter table attachments drop column video; alter table attachments drop column transcript; alter table jobs drop column approves_for_user; alter table bots drop column approves_for_user;
        drop table schedule_runs; drop table schedules;
        pragma user_version = ${at}`
     )
@@ -225,5 +225,27 @@ describe('unread threads', () => {
     expect(stateOf(db, thread.id).limitPaused).toBe(false)
     db.setUsagePause({ messageId: r.id, sessionId: thread.id, window: 'five_hour', resetsAt: Date.now() + 1000, resumeAt: Date.now() + 1000, createdAt: Date.now() })
     expect(stateOf(db, thread.id)).toMatchObject({ limitPaused: true, lastReply: 'stopped' })
+  })
+})
+
+describe('the visible conversation, read again after changes', () => {
+  test('follows a message added under an earlier one, and a switch back', () => {
+    const { db } = open()
+    const s = db.createSession({ title: 'Path', model: null, systemPrompt: null, forkedFromSessionId: null })
+    const ids = () => db.activePath(db.getSession(s.id)!).map((n) => n.message.content)
+    const u1 = db.insertMessage({ sessionId: s.id, parentId: s.rootId, role: 'user', content: 'u1', status: 'complete' })
+    const a1 = db.insertMessage({ sessionId: s.id, parentId: u1.id, role: 'assistant', content: 'a1', status: 'complete' })
+    db.insertMessage({ sessionId: s.id, parentId: a1.id, role: 'user', content: 'u2', status: 'complete' })
+    expect(ids()).toEqual(['u1', 'a1', 'u2'])
+    expect(db.activeLeaf(db.getSession(s.id)!)).toBe(db.activePath(db.getSession(s.id)!).at(-1)!.message.id)
+    // An edit of the first message: a sibling of it, and the conversation ends there.
+    const u1b = db.insertMessage({ sessionId: s.id, parentId: s.rootId, role: 'user', content: 'u1b', status: 'complete' })
+    expect(ids()).toEqual(['u1b'])
+    db.activate(u1.id)
+    expect(ids()).toEqual(['u1', 'a1', 'u2'])
+    // A reply added to a message off the visible conversation leaves it as it is.
+    db.insertMessage({ sessionId: s.id, parentId: u1b.id, role: 'assistant', content: 'b', status: 'complete' })
+    expect(ids()).toEqual(['u1', 'a1', 'u2'])
+    expect(ids()).toEqual(['u1', 'a1', 'u2'])
   })
 })

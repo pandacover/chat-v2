@@ -2,8 +2,8 @@ import { mkdirSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { join } from 'node:path'
 import { spawn } from 'node:child_process'
-import { query } from '@anthropic-ai/claude-agent-sdk'
-import { BrowserWindow, type WebContents, WebContentsView, app, ipcMain, autoUpdater as nativeUpdater, nativeTheme, safeStorage, session, shell, webContents } from 'electron'
+import { query } from './agent/runtime'
+import { BrowserWindow, type WebContents, WebContentsView, app, ipcMain, autoUpdater as nativeUpdater, nativeTheme, net, safeStorage, session, shell, webContents } from 'electron'
 import { Cause, Effect, Layer, ManagedRuntime } from 'effect'
 import { adUrlPatterns } from '@shared/blocklist'
 import type { BrowserEvent, StreamEvent } from '@shared/types'
@@ -20,6 +20,7 @@ import { Attachments } from './services/Attachments'
 import { shrinkImage } from './images'
 import { Browser } from './services/Browser'
 import { Broadcaster, Chat } from './services/Chat'
+import { ChatGpt, makeChatGpt } from './services/ChatGpt'
 import { Agent, type AgentDeps, type QueryFn } from './agent/driver'
 import type { RunContext } from './agent/module'
 import { ComputerUse, type Platform, makePlatform, supported } from './computer'
@@ -46,6 +47,17 @@ if (!app.commandLine.hasSwitch('user-data-dir')) app.setPath('userData', join(ap
 // decrypt them. So the name stays chat-v2 there, and the Mac menu says Tomo itself (menu.ts).
 // On Windows the key lives in the userData folder, so the name can follow the brand.
 app.setName(process.platform === 'win32' ? 'Tomo' : 'chat-v2')
+
+// One copy of the app per data folder: two would both answer the same held turns, run the same
+// schedules and queue on chat.db's write lock. A second launch focuses the first copy's window.
+if (!app.requestSingleInstanceLock()) app.exit(0)
+app.on('second-instance', () => {
+  const win = BrowserWindow.getAllWindows().find((w) => !w.isDestroyed())
+  if (!win) return
+  if (win.isMinimized()) win.restore()
+  win.show()
+  win.focus()
+})
 
 registerSchemes()
 
@@ -159,31 +171,21 @@ const stopWorkersAfterClose = () =>
 
 const load = createRequire(__filename)
 
-/**
- * The Claude Code binary of a packaged app. The SDK looks for it beside itself, inside app.asar,
- * where nothing can run; electron-builder unpacks it next to the archive (asarUnpack).
- */
-const claudeBinary = () =>
-  load
-    .resolve(`@anthropic-ai/claude-agent-sdk-${process.platform}-${process.arch}/claude${process.platform === 'win32' ? '.exe' : ''}`)
-    .replace(/app\.asar([\\/])/, 'app.asar.unpacked$1')
-
-const agentDeps = (root: string): AgentDeps => {
-  const configDir = join(root, 'claude')
-  mkdirSync(configDir, { recursive: true })
+const agentDeps = (root: string, chatgpt: ChatGpt['Service']): AgentDeps => {
+  const sessionsDir = join(root, 'sessions')
+  mkdirSync(sessionsDir, { recursive: true })
   return {
-    // CHAT_V2_FAKE_QUERY (tests only): a module whose `query` stands in for the SDK's.
+    // CHAT_V2_FAKE_QUERY (tests only): a module whose `query` stands in for the runtime's.
     query: process.env.CHAT_V2_FAKE_QUERY ? (load(process.env.CHAT_V2_FAKE_QUERY) as { query: QueryFn }).query : query,
-    configDir,
+    sessionsDir,
     cwd: root,
     clientApp: `tomo/${app.getVersion()}`,
-    ...(app.isPackaged ? { executable: claudeBinary() } : {}),
-    // Started as the SDK would, but tracked, so quitting ends every Claude Code process.
-    spawn: (o) => {
-      const child = trackChild(spawn(o.command, o.args, { cwd: o.cwd, env: o.env, signal: o.signal, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true }))
-      child.stderr.on('data', (chunk: Buffer) => console.warn(`[claude] ${chunk.toString().trimEnd()}`))
-      return child
-    }
+    chatgptToken: () => chatgpt.token(),
+    chatgptInvalidate: () => chatgpt.invalidate(),
+    chatgptRefresh: () => chatgpt.refresh(),
+    // Electron's network stack: system proxies and certificates, as the browser uses them.
+    fetch: (url, init) => net.fetch(url, init),
+    trackProcess: (child) => void trackChild(child)
   }
 }
 
@@ -252,8 +254,10 @@ const makeRuntime = () => {
   const settings = SettingsStore.layer(cipher).pipe(Layer.provide(paths))
   // The user's MCP servers (Settings › Connections), their tokens encrypted like API keys.
   const mcp = McpStore.layer(cipher).pipe(Layer.provide(paths))
-  const base = Layer.mergeAll(db, settings, mcp, paths)
-  const providers = Layer.mergeAll(Agent.layer(agentDeps(root)), ElevenLabs.layer, Attachments.layerWith(shrinkImage, probeVideo), Browser.layer(emitBrowser, (id) => webContents.fromId(id))).pipe(
+  // Sign in with ChatGPT: its tokens encrypted like API keys, the sign-in page opened in the browser.
+  const chatgpt = makeChatGpt(join(root, 'chatgpt.json'), cipher, { openExternal: (url) => shell.openExternal(url), fetch: (url, init) => net.fetch(url, init) })
+  const base = Layer.mergeAll(db, settings, mcp, paths, ChatGpt.layer(chatgpt))
+  const providers = Layer.mergeAll(Agent.layer(agentDeps(root, chatgpt)), ElevenLabs.layer, Attachments.layerWith(shrinkImage, probeVideo), Browser.layer(emitBrowser, (id) => webContents.fromId(id))).pipe(
     Layer.provideMerge(base)
   )
   const computer = computerLayer.pipe(Layer.provide(base))
@@ -262,10 +266,7 @@ const makeRuntime = () => {
   const minPause = Number(process.env.CHAT_V2_MIN_PAUSE_MS)
   const timing = Number.isFinite(minPause) && minPause >= 0 ? { minPauseMs: minPause, marginMs: Math.min(minPause, 15_000) } : {}
   const usage = Usage.layer((e) => sendAll('usage:event', e), timing).pipe(Layer.provide(providers))
-  const chat = Chat.layer.pipe(
-    Layer.provide(Layer.mergeAll(providers, computer, usage)),
-    Layer.provide(Layer.succeed(Broadcaster, broadcaster))
-  )
+  const chat = Chat.layer.pipe(Layer.provide(Layer.mergeAll(providers, computer, usage)), Layer.provide(Layer.succeed(Broadcaster, broadcaster)))
   // The primary bot's conversation and its jobs, over Chat.
   const jobs = Jobs.layer.pipe(
     Layer.provideMerge(chat),
@@ -315,9 +316,7 @@ ipcMain.on('window:theme', (event, theme: unknown, dimmed: unknown) => {
 })
 
 const createWindow = async () => {
-  const pinned = runtime
-    ? await runtime.runPromise(SettingsStore.use((s) => s.get)).then((s) => s.alwaysOnTop, () => false)
-    : false
+  const pinned = runtime ? await runtime.runPromise(SettingsStore.use((s) => s.get)).then((s) => s.alwaysOnTop, () => false) : false
   const win = new BrowserWindow({
     width: 1280,
     height: 840,

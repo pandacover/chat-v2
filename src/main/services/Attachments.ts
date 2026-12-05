@@ -65,7 +65,7 @@ const clock = (s: number) => {
 
 /**
  * How a video is put to the model: what it is, and how to see and hear it. The file itself isn't
- * sent (Claude doesn't take video); the video tools (agent/video.ts) give frames and a transcript.
+ * sent (the model doesn't take video); the video tools (agent/video.ts) give frames and a transcript.
  */
 export const describeVideo = (a: Pick<Attachment, 'id' | 'name' | 'size' | 'video'>): string => {
   const name = a.name.replace(/"/g, "'")
@@ -127,8 +127,7 @@ export class Attachments extends Context.Service<
           }
         }
 
-        const fileError = (what: string) => (cause: unknown) =>
-          new FileError({ message: `${what}: ${errorMessage(cause)}`, cause })
+        const fileError = (what: string) => (cause: unknown) => new FileError({ message: `${what}: ${errorMessage(cause)}`, cause })
 
         const add = Effect.fn('Attachments.add')(function* (input: NewAttachmentInput) {
           const bytes = new Uint8Array(input.data)
@@ -167,9 +166,7 @@ export class Attachments extends Context.Service<
         })
 
         const removeFiles = (files: readonly string[]) =>
-          Effect.forEach(files, (f) => Effect.promise(() => rm(f, { force: true }).catch(() => undefined)), {
-            discard: true
-          })
+          Effect.forEach(files, (f) => Effect.promise(() => rm(f, { force: true }).catch(() => undefined)), { discard: true })
 
         const discard = (id: string) =>
           Effect.sync(() => forget(id)).pipe(
@@ -204,10 +201,7 @@ export class Attachments extends Context.Service<
               blocks.push(known.block)
               continue
             }
-            const data = yield* Effect.tryPromise({
-              try: () => readFile(a.path),
-              catch: fileError(`Attachment ${a.name} is missing`)
-            })
+            const data = yield* Effect.tryPromise({ try: () => readFile(a.path), catch: fileError(`Attachment ${a.name} is missing`) })
             let block: PromptBlock
             let chars: number
             if (a.kind === 'image') {
@@ -216,7 +210,7 @@ export class Attachments extends Context.Service<
               block = { type: 'image', source: { type: 'base64', media_type: image.mime as 'image/png', data: encoded } }
               chars = encoded.length
             } else if (a.kind === 'pdf') {
-              // Claude reads the PDF itself: its text, and its pages as images.
+              // The model reads the PDF itself: its text, and its pages as images.
               const encoded = data.toString('base64')
               block = { type: 'document', source: { type: 'base64', media_type: 'application/pdf', data: encoded }, title: a.name }
               chars = encoded.length

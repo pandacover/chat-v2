@@ -248,7 +248,7 @@ const setup = (dir?: string, start = at(2026, 12, 1, 12)) => {
   const fake = fakeQuery(script)
   const paths = AppPaths.layer(dir)
   const base = Layer.mergeAll(Db.layer(join(dir, 'chat.db')), SettingsStore.layer({ encrypt: (s) => s, decrypt: (s) => s }).pipe(Layer.provide(paths)), paths)
-  const agent = Agent.layer({ query: fake.query, configDir: join(dir, 'claude'), cwd: dir, clientApp: 'tomo/test' })
+  const agent = Agent.layer({ query: fake.query, sessionsDir: join(dir, 'sessions'), chatgptToken: async () => 'chatgpt-token', cwd: dir, clientApp: 'tomo/test' })
   const computer = ComputerUse.layer({ platform: null, overlay: noOverlay, remember: async () => {} })
   const providers = Layer.mergeAll(agent, Attachments.layer, computer).pipe(Layer.provideMerge(base))
   const events: string[] = []
@@ -457,5 +457,33 @@ describe('the schedule tools and the timer', () => {
     // Workers don't get those inputs: they schedule only for themselves, on their job.
     expect((await said(t, thread.id)).at(-1)).toContain('Grower done:')
     expect((await t.schedules()).filter((x) => x.message === 'x' || x.message === 'y').every((x) => x.botId !== 'tomo' && !x.newJob)).toBe(true)
+  })
+})
+
+describe('the timer never stops for good', () => {
+  test('a tick whose read of due schedules fails does not wedge later ticks', async () => {
+    const t = setup()
+    await t.addBot({ name: 'Grower', instructions: 'Grows an X account.' })
+    await handOff(t, 'sched {"message":"Run the next growth session","every_minutes":90}')
+    t.clock.now += 90 * MIN
+    // The next read of the clock fails, as a database read can (SQLITE_BUSY, a full disk).
+    const clock = t.clock as { now: number }
+    let value = clock.now
+    let fail = true
+    Object.defineProperty(clock, 'now', {
+      get: () => {
+        if (fail) {
+          fail = false
+          throw new Error('database is locked')
+        }
+        return value
+      },
+      set: (v: number) => void (value = v)
+    })
+    expect(await t.tick()).toBe(0)
+    // Before the fix, `firing` stayed set (Effect.gen skips a JS finally on failure) and this was 0 forever.
+    expect(await t.tick()).toBe(1)
+    await t.until(() => t.idle(), 'the wake-up reply')
+    await t.dispose()
   })
 })

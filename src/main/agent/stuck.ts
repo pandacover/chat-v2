@@ -70,6 +70,18 @@ export const stableJson = (value: unknown): string => {
   return JSON.stringify(walk(value)) ?? 'undefined'
 }
 
+/** The JSON object in a model's reply (from its first `{` to its last `}`), or null. */
+export const jsonObjectIn = (reply: string): Record<string, unknown> | null => {
+  const start = reply.indexOf('{')
+  const end = reply.lastIndexOf('}')
+  if (start === -1 || end <= start) return null
+  try {
+    return JSON.parse(reply.slice(start, end + 1)) as Record<string, unknown>
+  } catch {
+    return null
+  }
+}
+
 /** A short hash of a string (cyrb53): results can be screenshots, so they are compared by this. */
 export const hash = (s: string): string => {
   let h1 = 0xdeadbeef
@@ -233,8 +245,6 @@ export const makeDetector = (t: Thresholds = THRESHOLDS) => {
 
   return { toolCall, text: streamed }
 }
-
-export type Detector = ReturnType<typeof makeDetector>
 
 /** A post between bots in a job's shared thread, as `bouncing` reads it. */
 export interface BotPost {

@@ -4,7 +4,7 @@
 // the file by hand (not starting enc: or b64:) is read as plain text and encrypted at the next save.
 // The file is re-read on every access, like config.json, so a hand edit applies from the next reply.
 import { randomUUID } from 'node:crypto'
-import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { Context, Effect, Layer } from 'effect'
 import {
   ENV_KEY,
@@ -25,7 +25,7 @@ import {
 import type { Verdict } from '@shared/rules'
 import { ConfigError, InvalidInput, errorMessage } from '../errors'
 import { AppPaths } from './AppPaths'
-import type { SecretCipher } from './SettingsStore'
+import { type SecretCipher, writeAtomic } from './SettingsStore'
 
 /** A server as stored: pairs' values encrypted. */
 export interface StoredServer extends Omit<McpServerView, 'env' | 'headers'> {
@@ -34,10 +34,7 @@ export interface StoredServer extends Omit<McpServerView, 'env' | 'headers'> {
 }
 
 /** A server as replies use it: pairs' values in plain text. */
-export interface McpServer extends Omit<McpServerView, 'env' | 'headers'> {
-  env: Record<string, string>
-  headers: Record<string, string>
-}
+export type McpServer = StoredServer
 
 const VERDICTS: readonly Verdict[] = ['allow', 'ask', 'block']
 const TRANSPORTS: readonly McpTransport[] = ['stdio', 'http', 'sse']
@@ -60,9 +57,7 @@ const reveal = (cipher: SecretCipher, value: string): string | null => {
 const pairsOf = (raw: unknown, key: RegExp): Record<string, string> => {
   const o = raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {}
   return Object.fromEntries(
-    Object.entries(o)
-      .filter(([k, v]) => key.test(k) && typeof v === 'string')
-      .slice(0, MCP_LIMITS.pairs)
+    Object.entries(o).filter(([k, v]) => key.test(k) && typeof v === 'string').slice(0, MCP_LIMITS.pairs)
   ) as Record<string, string>
 }
 
@@ -253,11 +248,6 @@ export const blankServer = (now = Date.now()): StoredServer => ({
 
 /** Whether the bot may use the server. */
 export const serverForBot = (s: Pick<McpServerView, 'enabled' | 'bots'>, botId: string) => s.enabled && (s.bots === 'all' || s.bots.includes(botId))
-
-const writeAtomic = (file: string, data: string) => {
-  writeFileSync(`${file}.tmp`, data, 'utf8')
-  renameSync(`${file}.tmp`, file)
-}
 
 type StoreError = ConfigError | InvalidInput
 

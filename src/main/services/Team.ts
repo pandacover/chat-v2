@@ -2,7 +2,7 @@
 //
 // A job's shared thread is where bots talk, in the open: each task, message and report is a post
 // there, signed by its bot, which the primary and the user read. Each bot on a job also has a
-// thread of its own (kind 'worker'), its own Claude Code session: a post addressed to it lands
+// thread of its own (kind 'worker'), its own agent session: a post addressed to it lands
 // there as a turn and starts its reply, or is held while a reply of its runs and answered once that
 // ends (Chat.drain), so workers run long, in parallel, and the user can open any of them and steer
 // it. When a worker's reply ends, it goes back as a report to whoever wrote to it; a report (or a
@@ -24,12 +24,12 @@
 // The primary makes and changes workers too (create_bot, edit_bot), in its chat with the user, and
 // only once the user approves the card that says exactly what the change sets. It never changes
 // itself: that stays the user's, in Settings.
-import { Cause, Context, Effect, Layer, Option } from 'effect'
+import { Context, Effect, Layer, Option } from 'effect'
 import { parseContent } from '@shared/artifacts'
 import { splitSteps } from '@shared/steps'
 import { RULE_ITEMS } from '@shared/rules'
 import type { Bot, BotPatch, Job, JobDetail, Message, Post, Presence, Session } from '@shared/types'
-import { type DbError, InvalidInput, type NotFound, errorMessage } from '../errors'
+import { type DbError, InvalidInput, type NotFound, quiet } from '../errors'
 import { ComputerUse, decideMode } from '../computer'
 import { exceeds } from '../agent/rules'
 import { bouncing } from '../agent/stuck'
@@ -79,7 +79,16 @@ export const presenceOf = (input: {
     })
   )
 
-const same = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase()
+/** Two names the same but for case and spaces at the ends. */
+export const same = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase()
+export const findBot = (bots: readonly Bot[], name: string) => bots.find((b) => b.id === name || same(b.name, name)) ?? null
+
+/** The job a call is about: the one named (by id, or by title), else the one the reply is on. */
+export const jobFor = (d: DbApi, ctx: RunContext, thread: string | undefined): Job | null => {
+  if (!thread?.trim()) return ctx.jobId ? (d.getJob(ctx.jobId) ?? null) : null
+  const t = thread.trim()
+  return d.getJob(t) ?? d.listJobs().find((j) => same(j.title, t)) ?? null
+}
 
 /** What a due schedule delivers (Team.wake). */
 export interface WakeInput {
@@ -186,15 +195,7 @@ export class Team extends Context.Service<
        */
       const asking = new Set<string>()
 
-      const findBot = (bots: readonly Bot[], name: string) => bots.find((b) => b.id === name || same(b.name, name)) ?? null
       const nameList = (bots: readonly Bot[]) => bots.map((b) => b.name).join(', ')
-
-      /** The job a call is about: the one named (by id, or by title), else the one the reply is on. */
-      const jobFor = (d: DbApi, ctx: RunContext, thread: string | undefined): Job | null => {
-        if (!thread?.trim()) return ctx.jobId ? (d.getJob(ctx.jobId) ?? null) : null
-        const t = thread.trim()
-        return d.getJob(t) ?? d.listJobs().find((j) => same(j.title, t)) ?? null
-      }
 
       const fail = (text: string): TeamResult => ({ ok: false, text, step: null })
 
@@ -482,12 +483,24 @@ export class Team extends Context.Service<
         setApprover: async (ctx, input) => {
           const { me, place } = deps.who(ctx)
           if (!me.isPrimary || place === 'own') return fail('Only the primary bot approves for the user, from its chat with them or a job’s shared thread.')
-          const job = sync((d) => jobFor(d, ctx, input.thread))
-          if (!job) return fail(input.thread ? `There is no job “${input.thread}”. list_jobs shows them.` : "This conversation isn't on a job: name one with thread.")
+          const job = input.thread || !input.everywhere ? sync((d) => jobFor(d, ctx, input.thread)) : null
+          if (input.thread && !job) return fail(`There is no job “${input.thread}”. list_jobs shows them.`)
+          // Not about one job (or said outside any): it holds everywhere, on new jobs and threads too.
+          const everywhere = !job
           if (input.words === null) {
+            if (everywhere) {
+              sync((d) => d.setStandingApprover(null))
+              broadcaster.send({ type: 'bots' })
+              return { ok: true, text: 'Approvals everywhere go to the user again.', step: { tool: 'team_approver', label: 'Approvals go to you again', ok: true } }
+            }
             if (job.approvesForUser) sync((d) => d.setJobApprover(job.id, null))
             changed(job.threadId)
-            return { ok: true, text: `Approvals on “${job.title}” go to the user again.`, step: { tool: 'team_approver', label: `Approvals on “${job.title}” go to you again`, ok: true } }
+            const standing = sync((d) => d.primaryBot().approvesForUser)
+            return {
+              ok: true,
+              text: `Approvals on “${job.title}” go to the user again.${standing ? ' You still approve for them everywhere else, as they asked: everywhere: true takes that back too.' : ''}`,
+              step: { tool: 'team_approver', label: `Approvals on “${job.title}” go to you again`, ok: true }
+            }
           }
           // Only on the user's own words, from their own recent messages here: never a bot's, never made up.
           const said = sync((d) => {
@@ -500,6 +513,15 @@ export class Team extends Context.Service<
             return fail(
               "Turn this on only when the user has told you, in their own words, that you may approve things for them. Copy those words exactly into user_words (a few words at least). If they haven't said so, don't turn it on: they'll approve each request themselves."
             )
+          if (everywhere) {
+            sync((d) => d.setStandingApprover(words))
+            broadcaster.send({ type: 'bots' })
+            return {
+              ok: true,
+              text: "You now approve for the user everywhere: the approvals their bots ask for, on every job and thread (new ones too), come to you first. You'll approve what their words and the task cover; the rest, and anything irreversible, still goes to them. They can take it back at any time, by telling you or from a thread's bar.",
+              step: { tool: 'team_approver', label: `${me.name} approves for you everywhere`, ok: true, detail: words.slice(0, 120) }
+            }
+          }
           sync((d) => d.setJobApprover(job.id, words))
           changed(job.threadId)
           return {
@@ -583,9 +605,7 @@ export class Team extends Context.Service<
             changed(job.threadId, back)
           }
           pushPresence()
-        }).pipe(
-          Effect.catchCause((cause) => (Cause.hasInterruptsOnly(cause) ? Effect.void : Effect.logWarning(`A worker's report failed: ${errorMessage(Cause.squash(cause))}`)))
-        )
+        }).pipe(quiet("A worker's report failed", undefined))
       const offEnd = chat.onReplyEnd(({ messageId, status, limited }) => void Effect.runFork(report(messageId, status, limited)))
       yield* Effect.addFinalizer(() => Effect.sync(offEnd))
 
@@ -661,11 +681,7 @@ export class Team extends Context.Service<
             const job = d.getJob(jobId)
             return job ? { job, bots: d.botsOnJob(jobId), notes: d.jobNotes(jobId), schedules: d.listSchedules({ jobId }) } : undefined
           }),
-        createBot: (patch) =>
-          db.use((d) => d.createBot(patch)).pipe(
-            Effect.andThen(bots),
-            Effect.tap(() => Effect.sync(pushPresence))
-          ),
+        createBot: (patch) => db.use((d) => d.createBot(patch)).pipe(Effect.andThen(bots), Effect.tap(() => Effect.sync(pushPresence))),
         removeBot: (id) =>
           Effect.gen(function* () {
             for (const r of chat.running().filter((r) => r.botId === id)) yield* chat.stop(r.messageId)
@@ -677,10 +693,7 @@ export class Team extends Context.Service<
             return yield* bots
           }),
         setPrimary: (id) =>
-          db.use((d) => d.setPrimary(id)).pipe(
-            Effect.andThen(bots),
-            Effect.tap(() => Effect.sync(() => (changed(), pushPresence())))
-          ),
+          db.use((d) => d.setPrimary(id)).pipe(Effect.andThen(bots), Effect.tap(() => Effect.sync(() => (changed(), pushPresence())))),
         resume
       })
     })

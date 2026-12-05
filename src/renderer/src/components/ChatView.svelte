@@ -1,7 +1,7 @@
 <script lang="ts">
   import { tip } from '@/lib/tooltip'
   import { tick, untrack } from 'svelte'
-  import { isClaudeModel } from '@shared/models'
+  import { isOpenAIModel } from '@shared/models'
   import { fade, fly } from '@/lib/motion'
   import { shortcut } from '@/lib/keys'
   import { app } from '@/lib/store.svelte'
@@ -28,22 +28,24 @@
   let pinned = $state(true)
 
   const view = $derived(app.view)
-  // A message to Tomo shows at once, so the conversation isn't empty while it is on its way.
-  const empty = $derived((!view || view.path.length === 0) && !app.pending)
-  /** The message on its way, and Tomo thinking, until the turn lands. */
+  // A message shows the moment it is sent, so the chat isn't empty (or behind) while it is on its way.
+  const empty = $derived((!view || view.path.length === 0) && app.pending.length === 0)
+  /** The messages on their way, and the reply starting under them, until the turn lands. */
   const pendingNodes = $derived.by<PathNode[]>(() => {
-    const p = app.pending
-    if (!p || !app.isPrimary) return []
+    const out = app.pending
+    if (out.length === 0) return []
     const base = { sessionId: '', parentId: null, activeChildId: null, lineCount: 0, model: null, error: null, createdAt: 0, usage: null, attachments: [], post: null }
+    const node = (message: PathNode['message']): PathNode => ({ message, siblingIds: [], siblingIndex: 0 })
     return [
-      { message: { ...base, id: 'pending-user', role: 'user', content: p.text, status: 'complete', authorBotId: null, attachments: p.attachments }, siblingIds: [], siblingIndex: 0 },
-      { message: { ...base, id: 'pending-reply', role: 'assistant', content: '', status: 'streaming', authorBotId: app.primaryBot?.id ?? null }, siblingIds: [], siblingIndex: 0 }
+      ...out.map((p) => node({ ...base, id: `pending-user-${p.id}`, role: 'user', content: p.text, status: 'complete', authorBotId: null, attachments: p.attachments })),
+      // A reply already running answers these next; until then one starts under them.
+      ...(app.streaming ? [] : [node({ ...base, id: 'pending-reply', role: 'assistant', content: '', status: 'streaming', authorBotId: app.currentBot?.id ?? null })])
     ]
   })
   /** Voice on a new chat: the composer docks, the rest fades, and the mascot takes the centre. */
   const stage = $derived(empty && voice.home !== 'off')
   // A chat from before Claude keeps its old model id; it now runs on the default.
-  const model = $derived(isClaudeModel(app.chat.model) ? app.chat.model : (app.settings?.settings.defaultModel ?? ''))
+  const model = $derived(isOpenAIModel(app.chat.model) ? app.chat.model : (app.settings?.settings.defaultModel ?? ''))
   /**
    * Messages sent while a reply ran, still waiting: turns after their thread's last reply (the
    * primary's conversation runs across threads, so each thread is looked at on its own). Bots'
@@ -210,8 +212,13 @@
     }
   })
 
+  // What opens the chat at its end again: another chat, or a message added at its end (one the
+  // user sent included). Not every new copy of the same chat: each made the thread lay out at once.
+  const sessionId = $derived(view?.session.id)
+  const lastId = $derived(view?.path.at(-1)?.message.id)
   $effect(() => {
-    void view?.session.id
+    void sessionId
+    void lastId
     pinned = true
     seenTop = seenHeight = 0
     // A chat opens at its end, also when its thread is as tall as the last one's (a fork of its
@@ -298,7 +305,7 @@
   class:voice={stage}
 >
   {#if (app.team || (app.jobDetail?.schedules.length ?? 0) > 0) && !app.isPrimary && view}<JobBar />{/if}
-  {#if !app.isPrimary && view?.session.jobId}<ApproverStrip jobId={view.session.jobId} />{/if}
+  {#if !app.isPrimary && view}<ApproverStrip jobId={view.session.jobId} />{/if}
 
   {#if empty}
     <div class="min-h-0 flex-1"></div>
@@ -308,17 +315,18 @@
       <div class="fadeable">
         <h1 class="mt-[26px] mb-2.5 font-display text-[42px] leading-[1.05] font-light tracking-[-0.035em] text-balance">What are we working on?</h1>
         <p class="mb-7 text-[15.5px] text-fg-3">
-          Type, talk, or let Claude use your browser{app.computerSupported ? ' and computer' : ''}.
-          {#if app.settings && app.settings.settings.auth === 'apiKey' && !app.settings.hasAnthropicKey}
+          Type, talk, or let Tomo use your browser{app.computerSupported ? ' and computer' : ''}.
+          {#if app.settings && app.settings.settings.auth === 'apiKey' && !app.settings.hasOpenAIKey}
             <button class="ml-1 text-fg-2 underline decoration-fg-4 underline-offset-4 hover:decoration-fg" onclick={() => (app.settingsOpen = true)}>
-              Add your Anthropic API key to begin.
+              Add your OpenAI API key to begin.
             </button>
           {/if}
         </p>
       </div>
     </div>
   {:else if view}
-    <div class="relative min-h-0 flex-1">
+    <!-- Another chat is being opened: this one steps back at once, until the other's messages load. -->
+    <div class="relative min-h-0 flex-1 transition-opacity duration-150 {app.opening !== null && app.opening !== view.session.id ? 'opacity-50' : ''}" data-opening={app.opening !== null && app.opening !== view.session.id ? '' : undefined}>
       <!-- The thread runs on under the composer's glass, and fades out in the strip below it. -->
       <div bind:this={scroller} {onscroll} class="h-full overflow-y-auto thread-fade">
         <div bind:this={thread} class="mx-auto flex max-w-[760px] flex-col gap-6 px-8 pt-6" style="padding-bottom: {dockH + 24}px">

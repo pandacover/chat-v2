@@ -20,7 +20,7 @@
   import { mascotUrl } from './Mascot.svelte'
 
   let form = $state<Settings>({ ...app.settings!.settings })
-  let keys = $state({ anthropicKey: '', elevenLabsKey: '' })
+  let keys = $state({ openaiKey: '', elevenLabsKey: '' })
   let status = $state<'idle' | 'saving' | 'saved'>('idle')
   let scroller: HTMLDivElement | undefined = $state()
   /** The page has scrolled under Close: the button gets a glass backing so it reads over what passes. */
@@ -42,7 +42,7 @@
   ]
   const asked = takeSettingsTab()
   let tab = $state<Tab>(
-    tabs.find((t) => t.id === asked)?.id ?? (meter.takeTab() ? 'usage' : app.settings!.settings.auth === 'apiKey' && !app.settings!.hasAnthropicKey ? 'account' : 'bots')
+    tabs.find((t) => t.id === asked)?.id ?? (meter.takeTab() ? 'usage' : (app.settings!.settings.auth === 'apiKey' ? !app.settings!.hasOpenAIKey : !app.settings!.chatgpt) ? 'account' : 'bots')
   )
   const show = (id: Tab) => {
     tab = id
@@ -81,10 +81,10 @@
     }
   })
 
-  type KeyId = 'anthropicKey' | 'elevenLabsKey'
+  type KeyId = 'openaiKey' | 'elevenLabsKey'
   const keyRows = $derived([
     ...(form.auth === 'apiKey'
-      ? [{ id: 'anthropicKey' as const, label: 'Anthropic', has: app.settings!.hasAnthropicKey, link: 'https://console.anthropic.com/settings/keys', hint: 'sk-ant-…', use: 'Chat replies, titles and memory.' }]
+      ? [{ id: 'openaiKey' as const, label: 'OpenAI', has: app.settings!.hasOpenAIKey, link: 'https://platform.openai.com/api-keys', hint: 'sk-…', use: 'Chat replies, titles and memory.' }]
       : []),
     { id: 'elevenLabsKey' as const, label: 'ElevenLabs', has: app.settings!.hasElevenLabsKey, link: 'https://elevenlabs.io/app/settings/api-keys', hint: 'Paste your key', use: 'Voice input and video transcripts.' }
   ])
@@ -96,7 +96,26 @@
     if (!view) return
     app.settings = view
     keys[id] = ''
-    app.toast(`${id === 'anthropicKey' ? 'Anthropic' : 'ElevenLabs'} key saved`, 'info')
+    app.toast(`${id === 'openaiKey' ? 'OpenAI' : 'ElevenLabs'} key saved`, 'info')
+  }
+
+  // Sign in with ChatGPT: the browser opens OpenAI's page; the call ends once the user is back.
+  let signingIn = $state(false)
+  const signIn = async () => {
+    signingIn = true
+    try {
+      const view = await app.attempt(() => window.api.chatgpt.signIn())
+      if (view) {
+        app.settings = view
+        app.toast('Signed in with ChatGPT', 'info')
+      }
+    } finally {
+      signingIn = false
+    }
+  }
+  const signOut = async () => {
+    const view = await app.attempt(() => window.api.chatgpt.signOut())
+    if (view) app.settings = view
   }
 
   const clearKey = async (id: KeyId) => {
@@ -237,7 +256,7 @@
     'h-8 w-[200px] shrink-0 rounded-[10px] bg-card px-3 text-[13px] font-medium shadow-[inset_0_0_0_1px_var(--line)] outline-none transition-shadow placeholder:text-fg-4 placeholder:font-normal focus:shadow-[inset_0_0_0_1px_var(--line-2)]'
 
   const auths = [
-    { id: 'login', label: 'Claude sign-in', hint: '' },
+    { id: 'login', label: 'ChatGPT', hint: '' },
     { id: 'apiKey', label: 'API key', hint: '' }
   ]
   const themes = [
@@ -299,25 +318,35 @@
     </div>
 {/snippet}
 
+{#snippet recordActions(r: MemoryRecord, editable: boolean)}
+  {#if confirmPurge === r.id}
+    <span class="flex shrink-0 items-center gap-2" in:fade={{ duration: 120 }}>
+      <span class="text-[12.5px] text-fg-2">Delete it and its history for good?</span>
+      <button class="text-[12px] text-fg-3 hover:text-fg" onclick={() => (confirmPurge = null)}>Keep</button>
+      <button class="text-[12px] font-medium text-danger" onclick={() => purge(r.id)}>Delete</button>
+    </span>
+  {:else}
+    <span class="mono-label shrink-0 !text-fg-4">{r.type}</span>
+    <span class="flex shrink-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100 {why === r.id ? '' : 'opacity-0'}">
+      {#if editable}<button class="icon-btn size-[26px] !rounded-lg" use:tip={'Edit'} onclick={() => ((editing = r.id), (editDraft = r.body))}><Icon name="edit" size={14} /></button>{/if}
+      <button class="icon-btn size-[26px] !rounded-lg" use:tip={editable ? 'Why does Tomo think this?' : 'Where did this come from?'} aria-expanded={why === r.id} onclick={() => toggleWhy(r.id)}><Icon name="info" size={14} /></button>
+      <button class="icon-btn size-[26px] !rounded-lg hover:!text-danger" use:tip={'Forget this for good'} onclick={() => (confirmPurge = r.id)}><Icon name="trash" size={14} /></button>
+    </span>
+  {/if}
+{/snippet}
+
+{#snippet changes(added: string[], removed: string[], pad: string)}
+  {#each added as fact, j (j)}<div class="{pad}text-fg-2"><span class="text-fg-3">+</span> {fact}</div>{/each}
+  {#each removed as fact, j (j)}<div class="{pad}text-fg-3 line-through decoration-fg-4">{fact}</div>{/each}
+{/snippet}
+
 {#snippet playbookRow(r: MemoryRecord)}
   <li class="fact group !block">
     <div class="flex min-h-7 items-center gap-2 pl-7">
       <span class="min-w-0 flex-1">
         <span class="text-fg">{#if r.title}<span class="text-fg-3">{r.title}:</span>{' '}{/if}{plain(r.body)}</span>
       </span>
-      {#if confirmPurge === r.id}
-        <span class="flex shrink-0 items-center gap-2" in:fade={{ duration: 120 }}>
-          <span class="text-[12.5px] text-fg-2">Delete it and its history for good?</span>
-          <button class="text-[12px] text-fg-3 hover:text-fg" onclick={() => (confirmPurge = null)}>Keep</button>
-          <button class="text-[12px] font-medium text-danger" onclick={() => purge(r.id)}>Delete</button>
-        </span>
-      {:else}
-        <span class="mono-label shrink-0 !text-fg-4">{r.type}</span>
-        <span class="flex shrink-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100 {why === r.id ? '' : 'opacity-0'}">
-          <button class="icon-btn size-[26px] !rounded-lg" use:tip={'Where did this come from?'} aria-expanded={why === r.id} onclick={() => toggleWhy(r.id)}><Icon name="info" size={14} /></button>
-          <button class="icon-btn size-[26px] !rounded-lg hover:!text-danger" use:tip={'Forget this for good'} onclick={() => (confirmPurge = r.id)}><Icon name="trash" size={14} /></button>
-        </span>
-      {/if}
+      {@render recordActions(r, false)}
     </div>
     {#if why === r.id}<div class="pl-7">{@render whyPanel()}</div>{/if}
   </li>
@@ -381,22 +410,46 @@
       {#if tab === 'account'}
         <section id="settings-account">
           <h3 class="mt-1.5 mb-1 font-display text-[22px] leading-[1.2] font-normal tracking-[-0.02em]">Account</h3>
-          <p class="mb-5 max-w-[60ch] text-fg-3">Replies run on Claude Code, which comes with the app. It needs your Claude sign-in or an Anthropic API key.</p>
+          <p class="mb-5 max-w-[60ch] text-fg-3">Replies run on OpenAI's models. Sign in with ChatGPT to use your plan, or use an OpenAI API key.</p>
           <div class="group-card">
             <div class="srow">
               <div class="l">
                 <b>Sign in with</b>
                 <span>
                   {#if form.auth === 'login'}
-                    The account you signed in to Claude Code with, and its plan's usage. To sign in, run <code class="font-mono text-fg-2">claude</code> in a terminal and type
-                    <code class="font-mono text-fg-2">/login</code>.
+                    Replies use your ChatGPT plan. ChatGPT Settings › Usage shows how much is left.
                   {:else}
-                    Billed to your Anthropic Console account. The ANTHROPIC_API_KEY environment variable also works.
+                    Billed to your OpenAI Platform account. The OPENAI_API_KEY environment variable also works.
                   {/if}
                 </span>
               </div>
               {@render segmented(auths, form.auth, (v) => (form.auth = v as Settings['auth']))}
             </div>
+            {#if form.auth === 'login'}
+              <div class="srow" data-chatgpt>
+                <div class="l">
+                  <b>ChatGPT</b>
+                  <span>
+                    {#if app.settings?.chatgpt}
+                      Signed in{app.settings.chatgpt.email ? ` as ${app.settings.chatgpt.email}` : ''}{app.settings.chatgpt.plan ? ` (${app.settings.chatgpt.plan})` : ''}.
+                    {:else if signingIn}
+                      Finish signing in in your browser.
+                    {:else}
+                      Not signed in.
+                    {/if}
+                  </span>
+                </div>
+                <div class="flex shrink-0 items-center gap-2">
+                  {#if app.settings?.chatgpt}
+                    <button class="btn quiet hover:!text-danger" onclick={signOut}>Sign out</button>
+                  {:else if signingIn}
+                    <button class="btn quiet" onclick={() => void window.api.chatgpt.cancel()}>Cancel</button>
+                  {:else}
+                    <button class="btn solid" onclick={signIn}>Continue with ChatGPT</button>
+                  {/if}
+                </div>
+              </div>
+            {/if}
           </div>
 
           <div class="mono-label mx-0.5 mt-[22px] mb-1">API keys</div>
@@ -457,7 +510,7 @@
           <p class="mb-5 text-fg-3">The small model and what replies can make. Each bot's own model is in Bots, and each job can pick its own in the composer.</p>
           <div class="group-card">
             <div class="srow">
-              <div class="l"><b>Small model</b><span>Keeps each job's one-line summary up to date. Haiku is enough, at a fraction of a cent a call. With none, jobs keep no summary.</span></div>
+              <div class="l"><b>Small model</b><span>Keeps each job's one-line summary up to date. Luna is enough, at a fraction of a cent a call. With none, jobs keep no summary.</span></div>
               <div class="w-[200px] shrink-0"><ModelPicker block value={form.titleModel} onchange={(id) => (form.titleModel = id)} noneLabel="None" /></div>
             </div>
             <div class="srow">
@@ -493,8 +546,7 @@
                 </div>
                 <div class="mt-1 {r.outcome === 'error' || r.outcome === 'unreadable' ? 'text-danger' : 'text-fg-2'}">{OUTCOMES[r.outcome](r)}</div>
                 {#if r.detail}<div class="mt-0.5 font-mono text-[11.5px] break-words text-fg-3">{r.detail}</div>{/if}
-                {#each r.added as fact, j (j)}<div class="text-fg-2"><span class="text-fg-3">+</span> {fact}</div>{/each}
-                {#each r.removed as fact, j (j)}<div class="text-fg-3 line-through decoration-fg-4">{fact}</div>{/each}
+                {@render changes(r.added, r.removed, '')}
                 {#if r.dropped.length > 0}
                   <div class="mt-1 text-fg-3">Not kept, because they name things your message didn't mention: {r.dropped.join(' ')}</div>
                 {/if}
@@ -528,8 +580,7 @@
                 </div>
                 <div class="mt-1 {lastReview.outcome === 'error' || lastReview.outcome === 'unreadable' ? 'text-danger' : 'text-fg-2'}">{REVIEW[lastReview.outcome](lastReview)}</div>
                 {#if reviewRevision}
-                  {#each reviewRevision.added as fact, j (j)}<div class="text-fg-2"><span class="text-fg-3">+</span> {plain(fact)}</div>{/each}
-                  {#each reviewRevision.removed as fact, j (j)}<div class="text-fg-3 line-through decoration-fg-4">{plain(fact)}</div>{/each}
+                  {@render changes(reviewRevision.added.map(plain), reviewRevision.removed.map(plain), '')}
                 {:else}
                   {#each lastReview.changes as change, j (j)}<div class="text-fg-3">{change}</div>{/each}
                 {/if}
@@ -582,20 +633,7 @@
                         </span>
                       {/if}
                     </span>
-                    {#if confirmPurge === r.id}
-                      <span class="flex shrink-0 items-center gap-2" in:fade={{ duration: 120 }}>
-                        <span class="text-[12.5px] text-fg-2">Delete it and its history for good?</span>
-                        <button class="text-[12px] text-fg-3 hover:text-fg" onclick={() => (confirmPurge = null)}>Keep</button>
-                        <button class="text-[12px] font-medium text-danger" onclick={() => purge(r.id)}>Delete</button>
-                      </span>
-                    {:else}
-                      <span class="mono-label shrink-0 !text-fg-4">{r.type}</span>
-                      <span class="flex shrink-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100 {why === r.id ? '' : 'opacity-0'}">
-                        <button class="icon-btn size-[26px] !rounded-lg" use:tip={'Edit'} onclick={() => ((editing = r.id), (editDraft = r.body))}><Icon name="edit" size={14} /></button>
-                        <button class="icon-btn size-[26px] !rounded-lg" use:tip={'Why does Tomo think this?'} aria-expanded={why === r.id} onclick={() => toggleWhy(r.id)}><Icon name="info" size={14} /></button>
-                        <button class="icon-btn size-[26px] !rounded-lg hover:!text-danger" use:tip={'Forget this for good'} onclick={() => (confirmPurge = r.id)}><Icon name="trash" size={14} /></button>
-                      </span>
-                    {/if}
+                    {@render recordActions(r, true)}
                   {/if}
                 </div>
                 {#if why === r.id}{@render whyPanel()}{/if}
@@ -659,8 +697,7 @@
                         <span class="mono-label shrink-0 pr-1.5">Current</span>
                       {/if}
                     </div>
-                    {#each r.added as fact, j (j)}<div class="pl-[62px] text-[12.5px] text-fg-2"><span class="text-fg-3">+</span> {fact}</div>{/each}
-                    {#each r.removed as fact, j (j)}<div class="pl-[62px] text-[12.5px] text-fg-3 line-through decoration-fg-4">{fact}</div>{/each}
+                    {@render changes(r.added, r.removed, 'pl-[62px] text-[12.5px] ')}
                   </li>
                 {/each}
               </ol>
@@ -777,41 +814,6 @@
 </div>
 
 <style>
-  /* Frosted panes on the frosted modal: a lighter glass with the same edge. */
-  .group-card {
-    margin-bottom: 16px;
-    border-radius: var(--r-card);
-    background: var(--glass-bg);
-    box-shadow:
-      inset 0 1px 0 var(--glass-edge),
-      0 0 0 1px var(--glass-ring),
-      var(--shadow-sm);
-  }
-  .srow {
-    display: flex;
-    align-items: center;
-    gap: 24px;
-    padding: 13px 16px;
-    border-top: 1px solid var(--line);
-  }
-  .srow:first-child {
-    border-top: 0;
-  }
-  .l {
-    display: block;
-    flex: 1;
-    min-width: 0;
-  }
-  .l :global(b) {
-    display: block;
-    font-weight: 500;
-  }
-  .l > span {
-    display: block;
-    margin-top: 1px;
-    font-size: 12.5px;
-    color: var(--fg-3);
-  }
   .fact {
     display: flex;
     align-items: center;

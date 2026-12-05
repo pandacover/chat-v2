@@ -1,7 +1,7 @@
 // `recall`: a read-only tool over Tomo's long-term memory (the profile, the bot's playbook and the
 // archive of finished jobs and old conversations), searched with SQLite FTS5 (memoryStore.recall).
 // Agents read long-term memory but never write it; background writers do.
-import { createSdkMcpServer, tool } from '@anthropic-ai/claude-agent-sdk'
+import { createSdkMcpServer, tool } from './runtime'
 import { z } from 'zod'
 import type { RecallHit, RecallScope } from '../services/memoryStore'
 import { plainBody } from '../memory'

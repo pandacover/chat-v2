@@ -20,7 +20,7 @@ const chat = (title: string, at: number, turns: Array<[string, string]>, extra: 
   const id = `old-${++n}`
   db.prepare(
     `insert into sessions (id, title, model, system_prompt, root_id, forked_from_session_id, created_at, updated_at, pinned_at)
-     values (?, ?, 'claude-sonnet-5-5', null, ?, ?, ?, ?, ?)`
+     values (?, ?, 'gpt-6.2-sol', null, ?, ?, ?, ?, ?)`
   ).run(id, title, `${id}-root`, extra.forkOf ?? null, at, at, extra.pinned ? at : null)
   db.prepare(`insert into messages (id, session_id, parent_id, role, content, status, created_at) values (?, ?, null, 'root', '', 'complete', ?)`).run(`${id}-root`, id, at)
   let parent = `${id}-root`
@@ -29,7 +29,7 @@ const chat = (title: string, at: number, turns: Array<[string, string]>, extra: 
     const a = `${id}-a${i}`
     db.prepare(`insert into messages (id, session_id, parent_id, role, content, status, created_at) values (?, ?, ?, 'user', ?, 'complete', ?)`).run(u, id, parent, user, at + i * 2)
     db.prepare(
-      `insert into messages (id, session_id, parent_id, role, content, status, model, usage, created_at) values (?, ?, ?, 'assistant', ?, 'complete', 'claude-sonnet-5-5', ?, ?)`
+      `insert into messages (id, session_id, parent_id, role, content, status, model, usage, created_at) values (?, ?, ?, 'assistant', ?, 'complete', 'gpt-6.2-sol', ?, ?)`
     ).run(a, id, u, reply, JSON.stringify({ promptTokens: 100, completionTokens: 20, totalTokens: 120, cachedTokens: 0, reasoningTokens: 0, cost: 0.01, requests: 1 }), at + i * 2 + 1)
     db.prepare('update messages set active_child_id = ? where id = ?').run(u, parent)
     db.prepare('update messages set active_child_id = ? where id = ?').run(a, u)

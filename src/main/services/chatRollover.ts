@@ -5,9 +5,9 @@
 // after it ends, so a quick back-and-forth doesn't pay for one each turn), and the latest is kept
 // for the turn that starts afresh. Only when none is ready is it written then. Without a small
 // model, or when the call fails, the fresh session gets the last exchanges alone.
-import { Cause, Deferred, Effect, FiberMap } from 'effect'
+import { Deferred, Effect, FiberMap } from 'effect'
 import type { Message, Session, Settings } from '@shared/types'
-import { errorMessage } from '../errors'
+import { quiet } from '../errors'
 import { type NameOf, isRollover, topicStart, transcriptText } from '../agent/history'
 import {
   CHAT_SUMMARY_INSTRUCTIONS,
@@ -38,11 +38,6 @@ const stretchOf = (lineage: readonly Message[]) => {
   const start = topicStart(lineage)
   return { boundary: start >= 0 ? lineage[start]! : null, turns: lineage.slice(start + 1) }
 }
-
-const quiet = <A>(what: string, fallback: A) =>
-  Effect.catchCause((cause: Cause.Cause<unknown>) =>
-    Cause.hasInterruptsOnly(cause) ? Effect.succeed(fallback) : Effect.logWarning(`${what}: ${errorMessage(Cause.squash(cause))}`).pipe(Effect.as(fallback))
-  )
 
 export const makeRollover = ({ db, settings, ask }: RolloverDeps) =>
   Effect.gen(function* () {

@@ -5,7 +5,7 @@ import { afterEach, describe, expect, test } from 'bun:test'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { createSdkMcpServer, tool } from '@anthropic-ai/claude-agent-sdk'
+import { createSdkMcpServer, tool } from '../src/main/agent/runtime'
 import { z } from 'zod'
 import { type ReplyRequest, makeAgent } from '../src/main/agent/driver'
 import type { ToolModuleFactory } from '../src/main/agent/module'
@@ -34,13 +34,13 @@ const run = async (script: Script, opts: { interruptible?: boolean } = {}) => {
   const dir = mkdtempSync(join(tmpdir(), 'tomo-stuck-'))
   dirs.push(dir)
   const fake = fakeQuery(script)
-  const agent = makeAgent({ query: opts.interruptible === false ? fake.plain : fake.query, configDir: join(dir, 'claude'), cwd: dir, clientApp: 'tomo/test' })
+  const agent = makeAgent({ query: opts.interruptible === false ? fake.plain : fake.query, sessionsDir: join(dir, 'sessions'), chatgptToken: async () => 'chatgpt-token', cwd: dir, clientApp: 'tomo/test' })
   const pauses: Pause[] = []
   const text: string[] = []
   const req: ReplyRequest = {
     sessionId: 's1',
     messageId: 'm1',
-    model: 'claude-sonnet-5-5',
+    model: 'gpt-6.2-sol',
     effort: 'medium',
     instructions: 'Be brief.',
     profile: '',

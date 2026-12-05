@@ -35,7 +35,7 @@ const bundle = spawnSync('bun', ['build', join(repo, 'test/browser/smoke-query.t
 if (bundle.status !== 0) throw new Error('bundling smoke-query failed')
 const data = join(work, 'data')
 mkdirSync(data)
-writeFileSync(join(data, 'config.json'), JSON.stringify({ titleModel: 'claude-haiku-5-5', memoryModel: '' }))
+writeFileSync(join(data, 'config.json'), JSON.stringify({ titleModel: 'gpt-6-luna', memoryModel: '' }))
 
 const env = { ...process.env, CHAT_V2_HEADLESS: '1', CHAT_V2_FAKE_QUERY: join(work, 'smoke-query.cjs'), CHAT_V2_TEST_PAGE: pageUrl }
 delete env.ELECTRON_RUN_AS_NODE
@@ -119,7 +119,7 @@ try {
   ok(during.panel === 'parked' && during.toggle === 'false', `Tomo's chat shows no panel while the job's thread browses (${JSON.stringify(during)})`)
   ok(during.browser === 'away', 'the browser runs out of sight, mounted but not on show')
   const steps = await page.locator('[data-reply-scope]').allInnerTexts()
-  ok(!steps.some((t) => /Waiting 7s|Opened 127\.0\.0\.1|Waited|Claude is browsing/.test(t)), "none of the job thread's browser steps show in Tomo's chat")
+  ok(!steps.some((t) => /Waiting 7s|Opened 127\.0\.0\.1|Waited|Tomo is browsing/.test(t)), "none of the job thread's browser steps show in Tomo's chat")
   const streaming = (await replies().last().innerText()).trim()
   ok(/^Tomo\s+Sure\.$/.test(streaming), `Tomo's streaming reply shows only its own words (${JSON.stringify(streaming)})`)
   await capture('1-tomo-while-thread-browses')

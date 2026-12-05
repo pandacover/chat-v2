@@ -13,7 +13,7 @@
   import Icon from './Icon.svelte'
 
   /** Voice on a new chat clears the stage: the bar's actions step back, as the chat's header did. */
-  const stage = $derived((!app.view || app.view.path.length === 0) && !app.pending && voice.home !== 'off')
+  const stage = $derived((!app.view || app.view.path.length === 0) && app.pending.length === 0 && voice.home !== 'off')
   const hasOverride = $derived(app.chat.systemPrompt != null)
 
   let promptOpen = $state(false)

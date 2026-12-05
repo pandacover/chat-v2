@@ -3,9 +3,8 @@
 // replace chats; a job opens on its thread, which is the chat it was.)
 import type { Job, ListedSession } from '@shared/types'
 import { sectionsOf, type Need, type Sections } from './sections'
-import { app, draftTitle } from './store.svelte'
+import { app } from './store.svelte'
 
-export { draftTitle }
 export type { Need }
 
 /** A row: a job and its thread. */

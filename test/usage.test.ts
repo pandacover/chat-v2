@@ -35,7 +35,7 @@ import { type Script, fakeQuery } from './fakeQuery'
 const H = 3_600_000
 const T0 = Date.UTC(2026, 10, 20, 9, 0, 0)
 const sample = (window: string, at: number, percent: number, resetsAt: number | null = T0 + 5 * H): Sample => ({ window, at, percent, resetsAt })
-const run = (key: string, start: number, end: number, cost: number, model: string | null = 'claude-sonnet-5-5'): Run => ({ key, start, end, cost, model })
+const run = (key: string, start: number, end: number, cost: number, model: string | null = 'gpt-6.2-sol'): Run => ({ key, start, end, cost, model })
 
 describe('share estimate', () => {
   test('splits each rise across the runs in it, by cost', () => {
@@ -102,18 +102,18 @@ describe('share estimate', () => {
 
   test('failed runs with no cost split by time; a per-model window counts its model only', () => {
     const w = T0 + 7 * 24 * H
-    const samples = [sample('seven_day_opus', T0 + H, 0, w), sample('seven_day_opus', T0 + 2 * H, 6, w)]
+    const samples = [sample('model:Astra', T0 + H, 0, w), sample('model:Astra', T0 + 2 * H, 6, w)]
     const runs = [
-      run('a', T0 + 70 * 60_000, T0 + 80 * 60_000, 0, 'claude-opus-5-5'),
-      run('b', T0 + 80 * 60_000, T0 + 100 * 60_000, 0, 'claude-opus-5-5'),
-      run('c', T0 + 70 * 60_000, T0 + 100 * 60_000, 9, 'claude-sonnet-5-5')
+      run('a', T0 + 70 * 60_000, T0 + 80 * 60_000, 0, 'gpt-6.2-astra'),
+      run('b', T0 + 80 * 60_000, T0 + 100 * 60_000, 0, 'gpt-6.2-astra'),
+      run('c', T0 + 70 * 60_000, T0 + 100 * 60_000, 9, 'gpt-6.2-sol')
     ]
-    const s = splitWindow('seven_day_opus', samples, runs)
+    const s = splitWindow('model:Astra', samples, runs)
     expect(s.byKey.get('a')).toBeCloseTo(2)
     expect(s.byKey.get('b')).toBeCloseTo(4)
     expect(s.byKey.has('c')).toBe(false)
-    expect(countsToward('model:Fable', 'claude-fable-5-2')).toBe(true)
-    expect(countsToward('model:Fable', 'claude-opus-5-5')).toBe(false)
+    expect(countsToward('model:Astra', 'gpt-6.2-astra')).toBe(true)
+    expect(countsToward('model:Astra', 'gpt-6.2-sol')).toBe(false)
     expect(countsToward('seven_day', 'anything')).toBe(true)
   })
 
@@ -310,7 +310,7 @@ const setup = (script: Script, opts: { usage?: () => unknown; config?: Record<st
   const fake = fakeQuery(script, opts.usage ? { usage: opts.usage } : {})
   const paths = AppPaths.layer(dir)
   const base = Layer.mergeAll(Db.layer(join(dir, 'chat.db')), SettingsStore.layer({ encrypt: (s) => s, decrypt: (s) => s }).pipe(Layer.provide(paths)), paths)
-  const agent = Agent.layer({ query: fake.query, configDir: join(dir, 'claude'), cwd: dir, clientApp: 'tomo/test' })
+  const agent = Agent.layer({ query: fake.query, sessionsDir: join(dir, 'sessions'), chatgptToken: async () => 'chatgpt-token', cwd: dir, clientApp: 'tomo/test' })
   const computerUse = ComputerUse.layer({ platform: null, overlay: noOverlay, remember: async () => {} })
   const providers = Layer.mergeAll(agent, Attachments.layer, computerUse).pipe(Layer.provideMerge(base))
   const usage = Usage.layer((e) => usageEvents.push(e), { minPauseMs: 0, marginMs: 0, unknownResetMs: 200, refreshDelayMs: 0 }).pipe(Layer.provide(providers))
@@ -457,7 +457,7 @@ describe('a job’s share', () => {
     const ids = await t.run(
       Db.use((db) =>
         db.use((d) => {
-          d.seedPrimary({ systemPrompt: '', defaultModel: 'claude-sonnet-5-5', effort: 'medium' })
+          d.seedPrimary({ systemPrompt: '', defaultModel: 'gpt-6.2-sol', effort: 'medium' })
           const bot = d.listBots()[0]!.id
           const a = d.createJob({ title: 'Printer', botId: bot })
           const b = d.createJob({ title: 'Lisbon', botId: bot })
@@ -467,8 +467,8 @@ describe('a job’s share', () => {
             d.addUsageSample({ window: w, percent: 20, resetsAt: reset, at: now - 50 * 60_000, source: 'meter' })
             d.addUsageSample({ window: w, percent: 30, resetsAt: reset, at: now - 10 * 60_000, source: 'meter' })
           }
-          d.addUsageRun({ sessionId: a.thread.id, messageId: null, auth: 'login', model: 'claude-sonnet-5-5', startedAt: now - 40 * 60_000, endedAt: now - 35 * 60_000, cost: 0.3 })
-          d.addUsageRun({ sessionId: b.thread.id, messageId: null, auth: 'login', model: 'claude-sonnet-5-5', startedAt: now - 30 * 60_000, endedAt: now - 25 * 60_000, cost: 0.1 })
+          d.addUsageRun({ sessionId: a.thread.id, messageId: null, auth: 'login', model: 'gpt-6.2-sol', startedAt: now - 40 * 60_000, endedAt: now - 35 * 60_000, cost: 0.3 })
+          d.addUsageRun({ sessionId: b.thread.id, messageId: null, auth: 'login', model: 'gpt-6.2-sol', startedAt: now - 30 * 60_000, endedAt: now - 25 * 60_000, cost: 0.1 })
           return { a: a.job.id, b: b.job.id }
         })
       )
@@ -530,7 +530,7 @@ describe('the meter', () => {
     const t = setup(reply, { config: { auth: 'apiKey' }, usage: () => ({ rate_limits_available: false, rate_limits: null }) })
     await t.run(Effect.gen(function* () {
       const s = yield* SettingsStore
-      yield* s.update({ anthropicKey: 'sk-ant-test' })
+      yield* s.update({ openaiKey: 'sk-ant-test' })
     }) as never)
     const { assistant } = await start(t, 'Hi')
     await until(() => done(t, assistant.id))

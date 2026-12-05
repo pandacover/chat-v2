@@ -56,20 +56,19 @@
       point = p
     })
   )
+  const inside = (r: OverlayRect, x: number, y: number) => x >= r.x && x < r.x + r.width && y >= r.y && y < r.y + r.height
+
   $effect(() =>
     bridge.onPointHit((hit) => {
       if (!point || dragging || hit.x !== asked.x || hit.y !== asked.y) return
       const r = hit.control?.rect
       // Only while the pointer is still on it.
-      hover = r && at.x >= r.x && at.x < r.x + r.width && at.y >= r.y && at.y < r.y + r.height ? hit.control : null
+      hover = r && inside(r, at.x, at.y) ? hit.control : null
     })
   )
 
-  const inside = (r: OverlayRect, x: number, y: number) => x >= r.x && x < r.x + r.width && y >= r.y && y < r.y + r.height
-
   const ondown = (e: PointerEvent) => {
-    if (!point) return
-    if (e.button !== 0) return
+    if (!point || e.button !== 0) return
     e.preventDefault()
     ;(e.currentTarget as HTMLElement).setPointerCapture(e.pointerId)
     down = { x: e.clientX, y: e.clientY, id: e.pointerId }

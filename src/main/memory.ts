@@ -90,10 +90,7 @@ export const isSensitive = (fact: string) => SENSITIVE.some((re) => re.test(fact
 const cleanFact = (raw: unknown): string | null => {
   if (typeof raw !== 'string') return null
   // "The user's name is Luv" and "User works as…" read as "Name is Luv" and "Works as…".
-  let fact = raw
-    .replace(/\s+/g, ' ')
-    .trim()
-    .replace(/^(?:the\s+)?user(?:['’]s)?\s+/i, '')
+  let fact = raw.replace(/\s+/g, ' ').trim().replace(/^(?:the\s+)?user(?:['’]s)?\s+/i, '')
   fact = fact.charAt(0).toUpperCase() + fact.slice(1)
   if (fact.length < 3 || isSensitive(fact)) return null
   if (fact.length > FACT_CHARS) fact = `${fact.slice(0, FACT_CHARS - 1).trimEnd()}…`

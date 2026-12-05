@@ -1,4 +1,4 @@
-import type { PermissionResult } from '@anthropic-ai/claude-agent-sdk'
+import type { PermissionResult } from '../agent/runtime'
 import { Effect } from 'effect'
 import type { Step } from '@shared/steps'
 import type { Control } from './control'

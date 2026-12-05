@@ -31,6 +31,19 @@ export const TYPE_CHUNK = 16
 /** Element names kept for step labels, across the last few control lists. */
 const MAX_NAMES = 2000
 
+/** Completes when `signal` aborts (at once if it already has). */
+export const whenAborted = (signal: AbortSignal): Effect.Effect<void> =>
+  signal.aborted
+    ? Effect.void
+    : Effect.callback<void>((resume) => {
+        const on = () => resume(Effect.void)
+        signal.addEventListener('abort', on, { once: true })
+        return Effect.sync(() => signal.removeEventListener('abort', on))
+      })
+
+/** The middle of a rect, in whole pixels. */
+export const centre = (r: ScreenRect) => ({ x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2) })
+
 /** Split text for typing without breaking a surrogate pair. */
 export const typeChunks = (text: string, size = TYPE_CHUNK): string[] => {
   const chars = Array.from(text)
@@ -60,15 +73,7 @@ export const makeControl = (p: Platform) => {
   const checkpoint: Effect.Effect<void, Stopped> = Effect.suspend(() => (gate.signal.aborted ? Effect.fail(new Stopped()) : Effect.void))
 
   /** Completes as soon as `cancel` is called (at once if it already was). */
-  const whenStopped: Effect.Effect<void> = Effect.suspend(() => {
-    const signal = gate.signal
-    if (signal.aborted) return Effect.void
-    return Effect.callback<void>((resume) => {
-      const on = () => resume(Effect.void)
-      signal.addEventListener('abort', on, { once: true })
-      return Effect.sync(() => signal.removeEventListener('abort', on))
-    })
-  })
+  const whenStopped: Effect.Effect<void> = Effect.suspend(() => whenAborted(gate.signal))
 
   const lift = <A>(f: () => Promise<A>): Ctl<A> =>
     Effect.tryPromise({
@@ -103,11 +108,7 @@ export const makeControl = (p: Platform) => {
   const act = <A>(f: () => Promise<A>, cursorAfter?: { x: number; y: number }): Act<A> =>
     preflight.pipe(
       Effect.andThen(lift(f)),
-      Effect.tap(() =>
-        Effect.sync(() => {
-          if (cursorAfter) leave(cursorAfter)
-        })
-      )
+      Effect.tap(() => Effect.sync(() => cursorAfter && leave(cursorAfter)))
     )
 
   const needShot = Effect.suspend(() =>
@@ -129,11 +130,7 @@ export const makeControl = (p: Platform) => {
     /** A full screenshot; it becomes the frame pixel coordinates are read in. */
     screenshot: (): Ctl<Screenshot> =>
       lift(() => p.screenshot(SHOT_WIDTH)).pipe(
-        Effect.tap((s) =>
-          Effect.sync(() => {
-            shot = { imageWidth: s.imageWidth, imageHeight: s.imageHeight, screen: s.screen, window: s.window }
-          })
-        )
+        Effect.tap((s) => Effect.sync(() => void (shot = { imageWidth: s.imageWidth, imageHeight: s.imageHeight, screen: s.screen, window: s.window })))
       ),
     /** The active window as of the last full screenshot, if there is one. */
     lastWindow: (): WindowInfo | null => shot?.window ?? null,
@@ -223,7 +220,7 @@ export const makeControl = (p: Platform) => {
         const r = yield* lift(() => p.elementRect(id))
         const how = yield* act(() => p.invoke(id))
         // Only a fallback click moves the cursor; UI Automation patterns don't.
-        if (how === 'clicked') leave({ x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2) })
+        if (how === 'clicked') leave(centre(r))
         return how
       }),
     setValue: (id: number, text: string): Act<string> => act(() => p.setValue(id, text)),
@@ -243,7 +240,6 @@ export const makeControl = (p: Platform) => {
     elementAt: (x: number, y: number): Ctl<ScreenRect | null> => lift(() => p.elementAt(x, y)),
     windows: (): Ctl<ReadonlyArray<WindowInfo & { minimized?: boolean }>> => lift(() => p.windows()),
     focusWindow: (title: string): Ctl<WindowInfo> => lift(() => p.focusWindow(title)),
-    foreground: (): Ctl<WindowInfo> => lift(() => p.foreground()),
     search: (q: SearchQuery): Ctl<ReadonlyArray<FileHit>> => lift(() => p.search(q)),
     open: (target: string): Ctl<void> => lift(() => p.open(target)),
     reveal: (path: string): Ctl<void> => lift(() => p.reveal(path)),

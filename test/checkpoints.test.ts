@@ -193,10 +193,10 @@ describe('the primary as judge', () => {
   })
 
   test('its model: the primary’s own, Sonnet in place of Opus or Fable, none without a Claude model', () => {
-    expect(judgeModel('claude-sonnet-5-5')).toBe('claude-sonnet-5-5')
-    expect(judgeModel('claude-haiku-5-5')).toBe('claude-haiku-5-5')
-    expect(judgeModel('claude-opus-5-5')).toBe('claude-sonnet-5-5')
-    expect(judgeModel('claude-fable-5-2')).toBe('claude-sonnet-5-5')
+    expect(judgeModel('gpt-6.2-sol')).toBe('gpt-6.2-sol')
+    expect(judgeModel('gpt-6-luna')).toBe('gpt-6-luna')
+    expect(judgeModel('gpt-6.2-astra')).toBe('gpt-6.2-sol')
+    expect(judgeModel('gpt-6.2-astra')).toBe('gpt-6.2-sol')
     expect(judgeModel('deepseek/deepseek-v4.1-flash')).toBeNull()
     expect(judgeModel(null)).toBeNull()
   })
@@ -211,10 +211,10 @@ describe('the primary as judge', () => {
       return a
     }
     const judge = primaryJudge({
-      model: over.model === undefined ? 'claude-sonnet-5-5' : over.model,
+      model: over.model === undefined ? 'gpt-6.2-sol' : over.model,
       context: over.context ?? (() => ctx()),
       ask,
-      fallback: smallModelJudge((system, prompt) => ask('claude-haiku-5-5', system, prompt))
+      fallback: smallModelJudge((system, prompt) => ask('gpt-6-luna', system, prompt))
     })
     return { judge, asked }
   }
@@ -230,13 +230,13 @@ describe('the primary as judge', () => {
       why: undefined,
       nudge: 'Do one year at a time.'
     })
-    expect(asked.map((a) => a.model)).toEqual(['claude-sonnet-5-5'])
+    expect(asked.map((a) => a.model)).toEqual(['gpt-6.2-sol'])
     const scout = judgeWith(() => REPLY, { context: () => ctx({ worker: 'Scout' }) })
     expect((await scout.judge.judge(input, new AbortController().signal))?.nudge).toBe('Tomo, checking in: Do one year at a time.')
   })
 
   test('falls back to the small model when the primary’s call fails, replies out of shape, or there is no model or context', async () => {
-    const small = (model: string, system: string) => (system === JUDGE_INSTRUCTIONS ? REPLY.replace('unclear', 'progressing') : model === 'claude-sonnet-5-5' ? new Error('overloaded') : 'no')
+    const small = (model: string, system: string) => (system === JUDGE_INSTRUCTIONS ? REPLY.replace('unclear', 'progressing') : model === 'gpt-6.2-sol' ? new Error('overloaded') : 'no')
     for (const [what, t] of [
       ['a failed call', judgeWith(small)],
       ['a reply out of shape', judgeWith((_m, s) => (s === JUDGE_INSTRUCTIONS ? REPLY.replace('unclear', 'progressing') : 'I think it is fine'))],
@@ -252,7 +252,7 @@ describe('the primary as judge', () => {
       ]
     ] as const) {
       expect((await t.judge.judge(input, new AbortController().signal))?.verdict, what).toBe('progressing')
-      expect(t.asked.at(-1), what).toMatchObject({ model: 'claude-haiku-5-5', system: JUDGE_INSTRUCTIONS })
+      expect(t.asked.at(-1), what).toMatchObject({ model: 'gpt-6-luna', system: JUDGE_INSTRUCTIONS })
     }
   })
 

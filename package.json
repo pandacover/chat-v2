@@ -1,7 +1,7 @@
 {
   "name": "tomo",
   "version": "0.1.0",
-  "description": "Desktop chat app for Claude, built on the Claude Agent SDK, with voice input, branching chats, artifacts, and a built-in browser",
+  "description": "Desktop chat app on OpenAI's models (an API key or Sign in with ChatGPT), with voice input, branching chats, artifacts, and a built-in browser",
   "main": "./out/main/index.js",
   "author": "pandacover",
   "license": "MIT",
@@ -13,9 +13,7 @@
     "typecheck": "tsc --noEmit -p tsconfig.node.json && svelte-check --tsconfig ./tsconfig.web.json",
     "test": "bun test"
   },
-  "dependencies": {
-    "@anthropic-ai/claude-agent-sdk": "0.3.327"
-  },
+  "dependencies": {},
   "devDependencies": {
     "@fontsource-variable/geist": "^5.3.0",
     "@fontsource-variable/geist-mono": "^5.3.0",
@@ -25,7 +23,6 @@
     "@fontsource-variable/literata": "^5.3.0",
     "@fontsource-variable/newsreader": "^5.3.0",
     "@fontsource-variable/source-serif-4": "^5.3.1",
-    "@fontsource/caveat": "^5.3.0",
     "@fontsource/ibm-plex-mono": "^5.3.0",
     "@fontsource/ibm-plex-sans": "^5.3.0",
     "@modelcontextprotocol/sdk": "1.32.2",

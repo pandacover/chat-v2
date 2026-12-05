@@ -140,7 +140,7 @@ const setup = (dir?: string) => {
   const fake = fakeQuery(script)
   const paths = AppPaths.layer(dir)
   const base = Layer.mergeAll(Db.layer(join(dir, 'chat.db')), SettingsStore.layer({ encrypt: (s) => s, decrypt: (s) => s }).pipe(Layer.provide(paths)), paths)
-  const agent = Agent.layer({ query: fake.query, configDir: join(dir, 'claude'), cwd: dir, clientApp: 'tomo/test' })
+  const agent = Agent.layer({ query: fake.query, sessionsDir: join(dir, 'sessions'), chatgptToken: async () => 'chatgpt-token', cwd: dir, clientApp: 'tomo/test' })
   const computer = ComputerUse.layer({ platform: null, overlay: noOverlay, remember: async () => {} })
   const providers = Layer.mergeAll(agent, Attachments.layer, computer).pipe(Layer.provideMerge(base))
   const broadcaster = Layer.succeed(Broadcaster, Broadcaster.of({ send: (e) => void events.push(e) }))
@@ -528,6 +528,56 @@ approve {"thread":"${job.id}","user_words":"approve stuff for me on that job"}`)
     await t.runtime.dispose()
   })
 
+  test('told to approve for them in general, Tomo approves on every new job too, until they take it back', async () => {
+    const t = setup()
+    const scout = await t.addBot({ name: 'Scout', modules: [] })
+    await t.addBot({ name: 'Builder', modules: ['computer'] })
+    const waiting = () => t.run(ComputerUse.use((c) => Effect.sync(c.waiting)))
+    const primary = () => t.d((x) => x.primaryBot())
+
+    // Said in Tomo's own chat, on no job: it holds everywhere.
+    await t.send(`Approve things for me from now on
+approve {"everywhere":true,"user_words":"approve things for me from now on"}`)
+    await t.until(async () => (await primary()).approvesForUser !== null, 'the grant')
+    expect((await primary()).approvesForUser).toBe('approve things for me from now on')
+    expect(await t.d((x) => x.listJobs())).toHaveLength(0)
+
+    // Two new jobs, each asking Builder for more than Scout may do: no card on either.
+    for (const task of ['ask Builder | Write the notes file', 'ask Builder | Write the plan file']) {
+      await t.send(`start Scout | ${task}`)
+      await t.until(async () => (await t.posts(task)).some((p) => p.post?.kind === 'report'), `the report on “${task}”`)
+      expect(await waiting()).toBeNull()
+      const job = (await t.d((x) => x.listJobs())).find((j) => j.title === task)!
+      expect(job.approvesForUser).toBeNull()
+      const scoutThread = (await t.d((x) => x.workerThread(job.id, scout.id)))!
+      const said = (await t.d((x) => x.activePath(x.getSession(scoutThread.id)!).map((n) => n.message.content))).join(' ')
+      expect(said).toContain('Tomo approved for you')
+    }
+    await t.until(t.idle, 'replies')
+
+    // Taken back: the next new job asks the user again.
+    await t.send('Ask me again\napprove {"everywhere":true,"on":false}')
+    await t.until(async () => (await primary()).approvesForUser === null, 'taken back')
+    await t.send('start Scout | ask Builder | Write the last file')
+    await t.until(async () => (await waiting())?.kind === 'approval', 'the card')
+    const card = (await waiting())!
+    await t.run(ComputerUse.use((c) => c.approve(card.id, true)))
+    await t.until(t.idle, 'replies')
+    await t.runtime.dispose()
+  })
+
+  test('only the primary keeps the standing approval: words said to one primary do not pass to the next', async () => {
+    const t = setup()
+    const scout = await t.addBot({ name: 'Scout', modules: [] })
+    await t.d((x) => x.setStandingApprover('approve things for me'))
+    expect((await t.d((x) => x.primaryBot())).approvesForUser).toBe('approve things for me')
+    expect((await t.d((x) => x.getBot(scout.id)))!.approvesForUser).toBeNull()
+    await t.d((x) => x.setPrimary(scout.id))
+    expect((await t.d((x) => x.primaryBot())).approvesForUser).toBeNull()
+    expect((await t.d((x) => x.listBots())).every((b) => b.approvesForUser === null)).toBe(true)
+    await t.runtime.dispose()
+  })
+
   test('denied, the request never reaches the other worker', async () => {
     const t = setup()
     await t.addBot({ name: 'Scout', modules: [] })
@@ -673,14 +723,14 @@ approve {"thread":"${job.id}","user_words":"approve stuff for me on that job"}`)
     await t.runtime.dispose()
   })
 
-  test("a worker's reply failing on Claude's API reports why, and how to pick it up again", async () => {
+  test("a worker's reply failing on OpenAI's API reports why, and how to pick it up again", async () => {
     const t = setup()
     await t.addBot({ name: 'Scout' })
     await t.send('start Scout | fail 500')
     await t.until(async () => t.tomoAnswers().length === 1, "Tomo's answer to the report")
     await t.until(t.idle, 'replies')
     const report = (await t.conversation()).find((n) => n.message.post?.kind === 'report')!.message.content
-    expect(report).toContain("Scout's reply stopped on an error: Claude's API had a server error (500). That's on Anthropic's side, not a problem with the task or a tool")
+    expect(report).toContain("Scout's reply stopped on an error: OpenAI's API had a server error (500). That's on OpenAI's side, not a problem with the task or a tool")
     expect(report).toContain('To pick it up, message Scout asking it to carry on: it continues from where it stopped.')
     expect(report).toContain('So far:\nLooking into it.')
     expect(report).not.toContain('{"type"')
@@ -791,13 +841,13 @@ describe('the primary makes and changes bots, with the user’s OK', () => {
 
   test('create_bot shows what it makes, and makes it only once approved; the window is told', async () => {
     const t = setup()
-    const input = { name: 'Scout', instructions: 'Finds things out on the web.\nCites sources.', model: 'Haiku', effort: 'low', tools: ['browser'], rules: { 'browser.act': 'ask' } }
+    const input = { name: 'Scout', instructions: 'Finds things out on the web.\nCites sources.', model: 'Luna', effort: 'low', tools: ['browser'], rules: { 'browser.act': 'ask' } }
     await t.send(`create ${JSON.stringify(input)}`)
     const c = await card(t)
     expect(c.title).toBe('Tomo wants to make a bot, “Scout”')
     expect(c.detail.split('\n')).toEqual([
       'Name: Scout',
-      'Model: Haiku 5.5',
+      'Model: GPT-6 Luna',
       'Thinking: low',
       'Tools: Browser',
       'Browser · Click and type on pages: asks you',
@@ -809,7 +859,7 @@ describe('the primary makes and changes bots, with the user’s OK', () => {
     await t.run(ComputerUse.use((x) => x.approve(c.id, true)))
     await t.until(t.idle, 'the reply')
     const scout = (await t.d((x) => x.listBots())).find((b) => b.name === 'Scout')!
-    expect(scout).toMatchObject({ isPrimary: false, model: 'claude-haiku-5-5', effort: 'low', modules: ['browser'], rules: { 'browser.act': 'ask' }, instructions: 'Finds things out on the web.\nCites sources.' })
+    expect(scout).toMatchObject({ isPrimary: false, model: 'gpt-6-luna', effort: 'low', modules: ['browser'], rules: { 'browser.act': 'ask' }, instructions: 'Finds things out on the web.\nCites sources.' })
     expect(t.events.some((e) => e.type === 'bots')).toBe(true)
     expect(await lastSaid(t)).toContain('Made the bot Scout')
     expect(await lastSaid(t)).toContain('::step {"tool":"team_bot","label":"Made the bot Scout"')
@@ -831,12 +881,12 @@ describe('the primary makes and changes bots, with the user’s OK', () => {
     expect(await lastSaid(t)).toContain('"denied":true')
 
     await t.addBot({ name: 'Scout' })
-    await t.send('create {"name":"scout"}\ncreate {"name":"Other","tools":["telepathy"]}\ncreate {"name":"Other","model":"gpt-5"}\nedit {"bot":"Tomo","effort":"max"}\nedit {"bot":"Nobody","effort":"max"}\nedit {"bot":"Scout"}')
+    await t.send('create {"name":"scout"}\ncreate {"name":"Other","tools":["telepathy"]}\ncreate {"name":"Other","model":"gemini-3"}\nedit {"bot":"Tomo","effort":"max"}\nedit {"bot":"Nobody","effort":"max"}\nedit {"bot":"Scout"}')
     await t.until(t.idle, 'the reply')
     const said = await lastSaid(t)
     expect(said).toContain('There is already a bot called “Scout”')
     expect(said).toContain('There is no tool set called “telepathy”')
-    expect(said).toContain('“gpt-5” isn\'t a Claude model')
+    expect(said).toContain('“gemini-3” isn\'t an OpenAI model')
     expect(said).toContain("You can't change yourself")
     expect(said).toContain('There is no bot called “Nobody”')
     expect(said).toContain('Nothing to change')

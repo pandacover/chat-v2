@@ -1,24 +1,18 @@
-// Which Claude Code session a reply continues, and which messages its prompt has to carry.
+// Which agent session a reply continues, and which messages its prompt has to carry.
 //
-// Chats are trees (edits, regenerations, forks and Continue add messages), and Claude Code keeps
+// Chats are trees (edits, regenerations, forks and Continue add messages), and the agent runtime keeps
 // a chat's history as sessions. Every reply records its session and the last entry it wrote
 // there (its checkpoint). A new turn resumes the session of the reply it answers at that
 // checkpoint: in place when that reply is still the newest in its session, on a copy (a fork) when
 // the chat has since branched from there. The user message is then all the prompt carries, and
-// Claude Code sends the earlier turns, tool calls and results included, as they were, so they come
-// from the prompt cache.
-//
-// Measured with Haiku 5.5 on a chat whose first turn pasted ~10k tokens: the third turn cost
-// $0.000118 resumed (62 tokens written to the cache) against $0.000188 with the earlier turns
-// sent again as text in a fresh session (about 440 written: Claude Code puts its environment
-// block after the user's text, so each turn's cache entry starts over from the newest message).
-// Both took 2.6 to 3.4 s, most of it starting Claude Code. A fresh session is still the fallback
-// when there is no session to resume: chats from before Claude, and replies that failed before
-// writing anything. Its user message then carries the earlier turns as a transcript.
+// the agent runtime sends the earlier turns, tool calls and results included, as they were, so they
+// come from the prompt cache. A fresh session is the fallback when there is no session to resume
+// (old chats, and replies that failed before writing anything): its user message then carries the
+// earlier turns as a transcript.
 import { summarizeSteps } from '@shared/steps'
 import type { Message } from '@shared/types'
 
-/** Where a reply is in Claude Code's sessions. */
+/** Where a reply is in the agent's sessions. */
 export interface AgentPoint {
   session: string
   /** The last entry the reply wrote; null until it wrote one. */
@@ -29,7 +23,7 @@ export interface SessionLookup {
   point(messageId: string): AgentPoint | null
   /** The reply that started in or last continued the session. */
   tip(session: string): string | null
-  /** Claude Code's running total for the session, in dollars. */
+  /** The agent runtime's running total for the session, in dollars. */
   cost(session: string): number
   /** Whether the session's file is still there to resume. */
   exists(session: string): boolean
@@ -51,7 +45,7 @@ export interface TurnPlan {
 /**
  * Topic boundaries. In the primary's conversation, New topic puts a divider in the message tree
  * (an assistant row with post kind 'topic', which answers nothing): the next reply starts a fresh
- * Claude Code session, and nothing before the divider is resumed or carried as transcript. Tomo
+ * agent session, and nothing before the divider is resumed or carried as transcript. Tomo
  * makes the same boundary itself (post kind 'rollover', never shown) when its chat has grown past
  * its budget and a pause has let the prompt cache go cold (rollover.ts): that one's text, a running
  * summary and the last few turns, is handed to the fresh session instead. This is the one place

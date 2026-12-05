@@ -1,8 +1,8 @@
-// A live run with the real Claude Agent SDK that only looks: the real platform, Show-me mode (so
-// mouse and keyboard tools are refused), no overlay. It uses the machine's Claude Code login.
+// A live run with the real agent runtime that only looks: the real platform, Show-me mode (so
+// mouse and keyboard tools are refused), no overlay. It uses OPENAI_API_KEY.
 //   bun test/computer/live-look.ts ["request"]
 // Show-me steps are answered "said" and approvals denied, so nothing waits on a human.
-import { query } from '@anthropic-ai/claude-agent-sdk'
+import { query } from '../../src/main/agent/runtime'
 import { Effect, ManagedRuntime } from 'effect'
 import type { Step } from '@shared/steps'
 import { ComputerUse, makePlatform, modeTag, noOverlay } from '../../src/main/computer'
@@ -25,20 +25,18 @@ const mod = cu.module(
   { mode: () => 'teach' }
 )
 
-const env: Record<string, string | undefined> = { ...process.env, ENABLE_CLAUDEAI_MCP_SERVERS: 'false' }
-delete env.ANTHROPIC_API_KEY
 const calls: string[] = []
 const t0 = Date.now()
 const q = query({
-  prompt: modeTag('teach', request),
+  prompt: (async function* () {
+    yield { type: 'user' as const, message: { role: 'user' as const, content: [{ type: 'text' as const, text: modeTag('teach', request) }] }, parent_tool_use_id: null, session_id: '' }
+  })(),
   options: {
-    model: 'claude-haiku-5-5',
-    env,
-    settingSources: [],
-    strictMcpConfig: true,
+    model: 'gpt-6-luna',
+    credentials: { kind: 'apiKey', key: process.env.OPENAI_API_KEY ?? '' },
     persistSession: false,
     maxTurns: 14,
-    systemPrompt: `You are the assistant in Tomo, a desktop chat app. Write short Markdown.\n\n${mod.instructions}`,
+    systemPrompt: { type: 'custom', prompt: `You are the assistant in Tomo, a desktop chat app. Write short Markdown.\n\n${mod.instructions}` },
     tools: [...(mod.builtins ?? []), 'ToolSearch'],
     mcpServers: { [mod.name]: mod.server },
     abortController: abort,

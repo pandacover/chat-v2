@@ -1,14 +1,14 @@
-// The one file that knows how the Agent SDK reports account usage. The usage meter comes from
-// `query.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET` (SDKControlGetUsageResponse),
-// which is experimental and may change; rate-limit events (SDKRateLimitInfo) are the fallback.
-// When the SDK changes either, this file changes and nothing else does.
-import type { Options, Query, SDKControlGetUsageResponse, SDKMessage, SDKRateLimitInfo, SDKUserMessage } from '@anthropic-ai/claude-agent-sdk'
+// The one file that knows how the agent runtime reports account usage: its meter
+// (`query.accountUsage()`, which OpenAI leaves empty: no app can read a ChatGPT plan's usage) and
+// rate-limit events (SDKRateLimitInfo), which a refused request sends. When either changes, this
+// file changes and nothing else does.
+import type { Options, Query, SDKControlGetUsageResponse, SDKMessage, SDKRateLimitInfo, SDKUserMessage } from '../agent/runtime'
 import type { ExtraUsage, LimitSignal, WindowId } from '@shared/usage'
 import type { QueryFn } from '../agent/driver'
 
-/** What Anthropic's usage meter says about the account. */
+/** What the provider's usage meter says about the account. */
 export interface AccountReading {
-  /** Plan limits apply (a Claude sign-in); false for API keys and cloud providers. */
+  /** The meter can be read; false for API keys, and for a ChatGPT sign-in (OpenAI shows apps no meter). */
   available: boolean
   plan: string | null
   windows: Array<{ id: WindowId; percent: number | null; resetsAt: number | null }>
@@ -32,7 +32,7 @@ const minorPer = (currency: string) => {
 
 const FIXED = ['five_hour', 'seven_day', 'seven_day_opus', 'seven_day_sonnet', 'seven_day_oauth_apps'] as const
 
-/** The usage control reply, as Tomo keeps it. Windows Anthropic sent nothing for are left out. */
+/** The usage control reply, as Tomo keeps it. Windows OpenAI sent nothing for are left out. */
 export const readingFrom = (r: SDKControlGetUsageResponse): AccountReading => {
   const limits = r.rate_limits
   const windows: AccountReading['windows'] = []
@@ -49,7 +49,7 @@ export const readingFrom = (r: SDKControlGetUsageResponse): AccountReading => {
   const extra: ExtraUsage | null = e
     ? {
         enabled: e.is_enabled,
-        // Anthropic sends these in minor units of the currency (cents for USD).
+        // In minor units of the currency (cents for USD).
         monthlyLimit: e.monthly_limit === null ? null : e.monthly_limit / per,
         usedCredits: e.used_credits === null ? null : e.used_credits / per,
         percent: e.utilization,
@@ -97,17 +97,14 @@ export const REJECTED: Pick<SDKRateLimitInfo, 'status'> = { status: 'rejected' }
 
 const withTimeout = <A>(p: Promise<A>, ms: number) =>
   new Promise<A>((resolve, reject) => {
-    const t = setTimeout(() => reject(new Error('Claude Code took too long to report usage.')), ms)
-    p.then(
-      (v) => (clearTimeout(t), resolve(v)),
-      (e: unknown) => (clearTimeout(t), reject(e))
-    )
+    const t = setTimeout(() => reject(new Error('Reading usage took too long.')), ms)
+    p.then((v) => (clearTimeout(t), resolve(v)), (e: unknown) => (clearTimeout(t), reject(e)))
   })
 
 /**
  * Reads the account's usage meter. A query is started that never sends a message, so no model
- * is called and nothing is spent: the usage control request is answered by Claude Code, which
- * asks Anthropic's usage endpoint. Then the query is closed.
+ * is called and nothing is spent; the runtime answers from the provider's meter, if it has one.
+ * Then the query is closed.
  */
 export const probeAccount = async (query: QueryFn, options: Options, timeoutMs = 20_000): Promise<AccountReading> => {
   let release = () => {}
@@ -118,8 +115,8 @@ export const probeAccount = async (query: QueryFn, options: Options, timeoutMs =
     await held
   })()
   const q = query({ prompt, options: { ...options, abortController: abort, persistSession: false, tools: [], maxTurns: 1 } }) as AsyncIterable<SDKMessage> &
-    Partial<Pick<Query, 'usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET' | 'close'>>
-  const read = q.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET
+    Partial<Pick<Query, 'accountUsage' | 'close'>>
+  const read = q.accountUsage
   // Messages are read as they come, so nothing backs up while the request is answered.
   const drain = (async () => {
     try {
@@ -129,8 +126,8 @@ export const probeAccount = async (query: QueryFn, options: Options, timeoutMs =
     }
   })()
   try {
-    if (typeof read !== 'function') throw new Error("This version of Claude Code can't report usage.")
-    return readingFrom(await withTimeout(read.call(q, { skipBehaviors: true }), timeoutMs))
+    if (typeof read !== 'function') throw new Error("This agent runtime can't report usage.")
+    return readingFrom(await withTimeout(read.call(q), timeoutMs))
   } finally {
     release()
     abort.abort()

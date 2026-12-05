@@ -21,20 +21,16 @@
 // Workers never open jobs and post only in the job they were given, so every job sits one level
 // under the primary. There are no side channels: everything bots say to each other is a post in
 // the job's shared thread, which the primary and the user read.
-import { createSdkMcpServer, tool } from '@anthropic-ai/claude-agent-sdk'
+import { createSdkMcpServer, tool } from './runtime'
 import { z } from 'zod'
-import type { Step } from '@shared/steps'
 import type { Bot, BotPatch, Effort } from '@shared/types'
 import { MODULES, RULE_IDS, RULE_ITEMS, type ModuleId, type RuleId, type Rules, type Verdict, cleanRules, ruleValue } from '@shared/rules'
-import { MODELS, isClaudeModel, modelName } from '@shared/models'
-import type { RunContext, ToolModuleFactory } from './module'
+import { MODELS, isOpenAIModel, modelName } from '@shared/models'
+import { ellipsize } from '@shared/steps'
+import { guarded, type RunContext, type ToolModuleFactory, type ToolResult } from './module'
 
 /** What a tool call comes to: the text the model gets, and the step line the user sees. */
-export interface TeamResult {
-  ok: boolean
-  text: string
-  step: Step | null
-}
+export type TeamResult = ToolResult
 
 /** The work behind the tools (services/Team.ts). */
 export interface TeamDeps {
@@ -48,8 +44,11 @@ export interface TeamDeps {
   readonly listJobs: (ctx: RunContext) => Promise<TeamResult>
   /** A new worker (no `bot`), or changes to the one `bot` names, once the user approves them. */
   readonly makeBot: (ctx: RunContext, input: BotInput, signal: AbortSignal) => Promise<TeamResult>
-  /** Lets the primary approve for the user on a job (`words`: theirs, quoted), or hands approvals back (null). */
-  readonly setApprover: (ctx: RunContext, input: { thread?: string | undefined; words: string | null }) => Promise<TeamResult>
+  /**
+   * Lets the primary approve for the user (`words`: theirs, quoted), or hands approvals back (null):
+   * on one job, or `everywhere` (every job and thread, new ones included).
+   */
+  readonly setApprover: (ctx: RunContext, input: { thread?: string | undefined; words: string | null; everywhere?: boolean | undefined }) => Promise<TeamResult>
 }
 
 const TOOLS = ['start_job', 'message', 'list_jobs']
@@ -86,8 +85,8 @@ export const botPatchFrom = (input: BotInput, before: Bot | null): { patch: BotP
   if (input.model?.trim()) {
     const m = input.model.trim()
     const low = m.toLowerCase()
-    const id = MODELS.find((x) => x.id === m || x.name.toLowerCase() === low || x.name.split(' ')[0]!.toLowerCase() === low)?.id ?? m
-    if (!isClaudeModel(id)) return { error: `“${m}” isn't a Claude model. The models: ${MODELS.map((x) => `${x.name} (${x.id})`).join(', ')}.` }
+    const id = MODELS.find((x) => x.id === m || x.name.toLowerCase() === low || x.name.toLowerCase().split(' ').includes(low))?.id ?? m
+    if (!isOpenAIModel(id)) return { error: `“${m}” isn't an OpenAI model. The models: ${MODELS.map((x) => `${x.name} (${x.id})`).join(', ')}.` }
     patch.model = id
   }
   if (input.effort?.trim()) {
@@ -112,7 +111,6 @@ export const botPatchFrom = (input: BotInput, before: Bot | null): { patch: BotP
 
 const toolsLabel = (ms: readonly ModuleId[]) => ms.map((m) => MODULES.find((x) => x.id === m)?.label ?? m).join(', ') || 'none'
 const verdictWord = (v: Verdict) => (v === 'allow' ? 'allowed' : v === 'ask' ? 'asks you' : 'blocked')
-const cut = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1).trimEnd()}…` : s)
 
 /** What the approval card says a change does: a line per thing it sets, before → after when it changes a bot. */
 export const describeBotChange = (patch: BotPatch, before: Bot | null): string[] => {
@@ -131,7 +129,7 @@ export const describeBotChange = (patch: BotPatch, before: Bot | null): string[]
     }
   }
   if (patch.instructions !== undefined && patch.instructions !== before?.instructions)
-    lines.push(`${before ? 'New instructions' : 'Instructions'}: ${patch.instructions ? cut(patch.instructions, 700) : 'none'}`)
+    lines.push(`${before ? 'New instructions' : 'Instructions'}: ${patch.instructions ? ellipsize(patch.instructions, 700) : 'none'}`)
   return lines
 }
 
@@ -144,10 +142,9 @@ export const rosterLines = (bots: readonly Bot[], me: Bot, connections?: Connect
     .filter((b) => b.id !== me.id)
     .map((b) => {
       const about = (b.instructions ?? '').split('\n').find((l) => l.trim())?.trim().slice(0, 160)
-      const tools = b.modules.map((m) => MODULES.find((x) => x.id === m)?.label ?? m).join(', ')
       const servers = connections?.get(b.id) ?? []
       const connected = servers.length ? `; MCP servers: ${servers.join(', ')}` : ''
-      return `- ${b.name}${b.isPrimary ? ' (the primary)' : ''}${about ? `: ${about}` : ''} (tools: ${tools || 'none beyond memory and notes'}${connected})`
+      return `- ${b.name}${b.isPrimary ? ' (the primary)' : ''}${about ? `: ${about}` : ''} (tools: ${b.modules.length ? toolsLabel(b.modules) : 'none beyond memory and notes'}${connected})`
     })
     .join('\n')
 
@@ -181,7 +178,7 @@ export const teamInstructions = (me: Bot, primary: Bot, bots: readonly Bot[], pl
 - create_bot(name, instructions, model, effort, tools, rules) and edit_bot(bot, ...): make a new bot, or change one of your bots (not yourself). Use them when the user asks, or when work keeps coming up that a bot of its own would suit and the user agrees to one you suggest. Each shows the user an approval card with exactly what it sets and does nothing until they approve, so don't also ask in text. Give a new bot instructions whose first line says what it is for, and only the tools its work needs. If the user denies it, ask what they'd like instead.`
         : ''
     }
-- approve_for_user(thread, user_words, on): only when the user explicitly tells you to approve things for them on a job (load it with ${load([APPROVE_TOOL])}). Then the approvals that job's bots ask for come to you before the user: you approve what their words and the task cover, and leave the rest to them. Quote their words exactly as they wrote them. on: false hands approvals back to them. Never offer or turn it on unasked. Irreversible actions always stay with the user.
+- approve_for_user(thread, user_words, on, everywhere): only when the user explicitly tells you to approve things for them (load it with ${load([APPROVE_TOOL])}). Then the approvals their bots ask for come to you before the user: you approve what their words and the task cover, and leave the rest to them. When their words are about one job, it is that job; when they aren't ("approve things for me", "from now on"), set everywhere: true, so it holds on every job and thread, new ones included. Quote their words exactly as they wrote them. on: false hands approvals back to them (everywhere: true for the standing one). Never offer or turn it on unasked. Irreversible actions always stay with the user.
 Once you hand work off you don't track it or wait for it: tell the user who is on it and carry on with them. When the work reports back, or a bot writes to you, it arrives in your conversation with the user as a turn of its own, a <from_bot> message naming who sent it, whether it is a report or a message, and its job. The user sees it there as a card just above your reply, so don't repeat it: tell them the outcome in a sentence or two and anything they need to do or decide. If a bot's report calls for a next step, take it; your own report is the work you handed yourself, done.
 Everything bots say to each other is in the job's shared thread, which you and the user can read. Give each task whole and self-contained: the job's thread can't see this conversation.
 ${roster ? `Your bots:\n${roster}` : 'You have no other bots yet: hand work to yourself.'}${own}`
@@ -200,17 +197,6 @@ You can't open jobs, and you post only in the job you were given: if the work ne
 The other bots:
 ${roster}`
 }
-
-const asContent = async (ctx: RunContext, r: TeamResult) => {
-  if (r.step) await ctx.step(r.step)
-  return { content: [{ type: 'text' as const, text: r.ok ? r.text : `Error: ${r.text}` }], ...(r.ok ? {} : { isError: true }) }
-}
-
-const guarded = (ctx: RunContext, f: () => Promise<TeamResult>) =>
-  f().then(
-    (r) => asContent(ctx, r),
-    (e: unknown) => asContent(ctx, { ok: false, text: e instanceof Error ? e.message : String(e), step: null })
-  )
 
 /** The tool set, for a reply of any bot. */
 export const teamModule =
@@ -256,7 +242,7 @@ export const teamModule =
     // Making and changing bots: the primary, in its chat with the user, where the user approves.
     const botFields = {
       instructions: z.string().optional().describe('Its standing instructions (its system prompt). The first line says what it is for: the roster shows it'),
-      model: z.string().optional().describe(`A Claude model, by id or name: ${MODELS.map((m) => `${m.id} (${m.note})`).join('; ')}. Left out, the app's default`),
+      model: z.string().optional().describe(`An OpenAI model, by id or name: ${MODELS.map((m) => `${m.id} (${m.note})`).join('; ')}. Left out, the app's default`),
       effort: z.enum(EFFORTS).optional().describe('How long it thinks: low, medium (the usual), high, xhigh, max'),
       tools: z
         .array(z.string())
@@ -285,14 +271,20 @@ export const teamModule =
     )
     const approveForUser = tool(
       APPROVE_TOOL,
-      "Primary only, and only when the user explicitly says you may approve things for them on a job. Their approvals there (commands, file changes, web actions, requests between bots) then come to you first: you approve what their words and the job's task cover, and the rest still goes to them. Irreversible actions always stay with the user. on: false hands approvals back.",
+      "Primary only, and only when the user explicitly says you may approve things for them, on a job or everywhere. Their approvals there (commands, file changes, web actions, requests between bots) then come to you first: you approve what their words and the task cover, and the rest still goes to them. everywhere: true makes it hold on every job and thread, new ones included. Irreversible actions always stay with the user. on: false hands approvals back.",
       {
         thread: z.string().optional().describe('The job, by its id from list_jobs; the one this conversation is on when left out'),
+        everywhere: z
+          .boolean()
+          .optional()
+          .describe(
+            "true when the user's words aren't about one job (\"approve things for me\", \"from now on\"): you approve on every job and thread, new ones included, until they take it back. Also true when this conversation isn't on a job."
+          ),
         user_words: z.string().optional().describe("The user's own words saying you may approve for them, copied exactly from their message. Needed to turn it on"),
         on: z.boolean().optional().describe('false hands approvals back to the user; true (the default) lets you approve')
       },
-      (a) => guarded(ctx, () => deps.setApprover(ctx, { thread: a.thread, words: a.on === false ? null : (a.user_words ?? '') })),
-      { searchHint: 'approve_for_user: approve on the user’s behalf, auto-approve, answer approvals for the user on a job or thread' }
+      (a) => guarded(ctx, () => deps.setApprover(ctx, { thread: a.thread, everywhere: a.everywhere, words: a.on === false ? null : (a.user_words ?? '') })),
+      { searchHint: 'approve_for_user: approve on the user’s behalf, auto-approve, answer approvals for the user on a job, a thread or everywhere' }
     )
     const botTools = me.isPrimary && place === 'chat' ? [createBot, editBot] : []
     const approveTools = me.isPrimary && place !== 'own' ? [approveForUser] : []

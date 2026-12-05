@@ -29,6 +29,7 @@ const api: Api = {
     create: (patch) => call('bots:create', patch),
     remove: (id) => call('bots:remove', id),
     setPrimary: (id) => call('bots:setPrimary', id),
+    stopApproving: () => call('bots:stopApproving'),
     presence: () => call('bots:presence')
   },
   jobs: {
@@ -95,6 +96,11 @@ const api: Api = {
     get: () => call('settings:get'),
     update: (patch) => call('settings:update', patch),
     openConfigFile: () => call('settings:openConfigFile')
+  },
+  chatgpt: {
+    signIn: () => call('chatgpt:signIn'),
+    cancel: () => call('chatgpt:cancel'),
+    signOut: () => call('chatgpt:signOut')
   },
   stt: {
     microphone: () => call('stt:microphone'),
