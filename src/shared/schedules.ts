@@ -21,6 +21,10 @@ export type Watch =
 export const watchAddress = (w: Watch) =>
   w.kind === 'url' ? w.url : w.kind === 'github_pr' ? `github.com/${w.repo}/pull/${w.number}` : `github.com/${w.repo}/actions/runs/${w.runId}`
 
+/** What a watch read, as people are shown it: not the count of running checks (`checks` says it), nor a pull request that isn't a draft. */
+export const readingsOf = (values: Record<string, string> | null | undefined): Array<[string, string]> =>
+  Object.entries(values ?? {}).filter(([f, v]) => f !== 'running' && !(f === 'draft' && v === 'false'))
+
 /** A watch's wake, read back from its text (Scheduler.ts watchWakeText) so a thread can show it as a card. */
 export interface WatchWake {
   id: string

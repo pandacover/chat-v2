@@ -4,7 +4,7 @@
   // one. Nothing runs between runs, so a schedule costs nothing until it wakes its bot. A watch
   // (main/watching.ts) shows what it watches, what it read last, and when it last checked.
   import { onMount } from 'svelte'
-  import { MAX_ACTIVE_PER_BOT, MIN_INTERVAL_MINUTES, type Schedule, everyText, nextRunText, ruleText, watchAddress } from '@shared/schedules'
+  import { MAX_ACTIVE_PER_BOT, MIN_INTERVAL_MINUTES, type Schedule, everyText, nextRunText, readingsOf, ruleText, watchAddress } from '@shared/schedules'
   import { app } from '@/lib/store.svelte'
   import { ago } from '@/lib/time'
   import { tip } from '@/lib/tooltip'
@@ -22,8 +22,8 @@
   }
   /** The page a watch looks at, to open in the browser. */
   const watchUrl = (s: Schedule) => (s.watch ? (s.watch.kind === 'url' ? s.watch.url : `https://${watchAddress(s.watch)}`) : '')
-  /** What a watch read last, as name and value pairs (not the count of running checks, which `checks` says). */
-  const readings = (s: Schedule) => Object.entries(s.watchState?.latest ?? {}).filter(([f]) => f !== 'running')
+  /** What a watch read last, as name and value pairs. */
+  const readings = (s: Schedule) => readingsOf(s.watchState?.latest)
   const watchEvery = (s: Schedule) => (s.rule.kind === 'interval' ? everyText(s.rule.everyMs) : ruleText(s))
 </script>
 

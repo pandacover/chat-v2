@@ -37,6 +37,16 @@ const script: Script = async function* (t) {
     )
     return
   }
+  if (/start a pr job/i.test(said)) {
+    yield* t.tool('mcp__team__start_job', { bot: 'yourself', task: 'Watch pull request 42 and review it once its checks finish.', title: 'Review PR 42' })
+    yield* t.text('Started the PR job.')
+    yield t.result()
+    return
+  }
+  if (/watch pull request 42/i.test(said)) {
+    yield* reply(yield* t.tool('mcp__schedule__watch_for_change', { what: 'https://github.com/acme/app/pull/42', message: 'Review PR 42 now that its checks are done.' }))
+    return
+  }
   if (/watch privately/i.test(said)) {
     yield* reply(
       yield* t.tool('mcp__schedule__watch_for_change', {

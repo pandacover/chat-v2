@@ -15,12 +15,12 @@
 // nothing just moves its next one on; one that fails tries again later, further apart while it
 // keeps failing; one refused for good (gone, the token refused) ends the watch and says so once.
 import { Cause, Context, Effect, Layer, Option } from 'effect'
-import { MAX_ACTIVE_PER_BOT, MIN_INTERVAL_MINUTES, MIN_INTERVAL_MS, type Schedule, type Watch, everyText, ruleText, watchAddress } from '@shared/schedules'
+import { MAX_ACTIVE_PER_BOT, MIN_INTERVAL_MINUTES, MIN_INTERVAL_MS, type Schedule, type Watch, everyText, readingsOf, ruleText, watchAddress } from '@shared/schedules'
 import { secretRef } from '@shared/asks'
 import type { Bot, Session } from '@shared/types'
 import { type DbError, errorMessage, quiet } from '../errors'
 import { type ScheduleDeps, type ScheduleInput, type ScheduleResult, WATCH_EVERY_MINUTES, type WatchInput, scheduleModule } from '../agent/schedule'
-import { shownText, withSecrets } from '../agent/secrets'
+import { scrubSecrets, shownText, withSecrets } from '../agent/secrets'
 import { ComputerUse } from '../computer'
 import { type Change, type CheckDeps, type CheckResult, type Values, alreadyThere, changes, checkWatch, finished, readWatch, shouldWake, valuesBlock, watchSecrets } from '../watching'
 import { SELF_NAMES } from '../agent/team'
@@ -62,6 +62,8 @@ export interface SchedulerOptions {
   fetch?: CheckDeps['fetch']
   /** Every watch checks this often, whatever it asks (tests: CHAT_V2_WATCH_EVERY_MS). */
   watchEveryMs?: number
+  /** Where GitHub's API is (tests: CHAT_V2_GITHUB_API, a local server). */
+  githubApi?: string
 }
 
 export class Scheduler extends Context.Service<
@@ -88,7 +90,7 @@ export class Scheduler extends Context.Service<
         // Approvals for watches that send a secret; optional, so a test without it runs as before.
         const computer = Option.getOrNull(yield* Effect.serviceOption(ComputerUse))
         const now = options.now ?? Date.now
-        const checkDeps: CheckDeps = { fetch: options.fetch ?? ((url, init) => fetch(url, init)), withSecrets }
+        const checkDeps: CheckDeps = { fetch: options.fetch ?? ((url, init) => fetch(url, init)), withSecrets, scrub: scrubSecrets, ...(options.githubApi ? { githubApi: options.githubApi } : {}) }
         const check = (w: Watch) =>
           Effect.promise(() => checkWatch(w, checkDeps).catch((e): CheckResult => ({ ok: false, error: `The check failed: ${errorMessage(e)}`, lasting: false })))
         const sync = <A>(f: (d: DbApi) => A): A => Effect.runSync(db.use(f))
@@ -152,6 +154,8 @@ export class Scheduler extends Context.Service<
             if (yield* jobEnded(s, now())) return false
             const r = yield* check(w)
             const at = now()
+            // Stopped (or ended) while its check was out: nothing more of it.
+            if ((yield* db.use((d) => d.getSchedule(s.id)))?.status !== 'active') return false
             const every = s.rule.kind === 'interval' ? s.rule.everyMs : MIN_INTERVAL_MS
             const stop = (why: string) =>
               Effect.gen(function* () {
@@ -159,10 +163,18 @@ export class Scheduler extends Context.Service<
                 yield* deliver(s, runId, watchWakeText(s, { stopped: why }, at))
                 return true
               })
-            const later = (next: number, out: { values: Values } | { error: string }) =>
+            const later = (next: number, out: { values: Values } | { error: string }, rebase = false) =>
               s.endsAt !== null && next > s.endsAt
                 ? stop(`Watched until ${localTime(s.endsAt)}, and nothing it watched for happened.`)
-                : db.use((d) => d.watchChecked(s.id, at, out, next)).pipe(Effect.as(false))
+                : db.use((d) => d.watchChecked(s.id, at, out, next, rebase)).pipe(Effect.as(false))
+            const wake = (changed: Change[], values: Values) =>
+              Effect.gen(function* () {
+                const done = finished(w, values)
+                const after = done ? { ended: done } : afterRun({ ...s, runs: s.runs + 1 }, at)
+                const runId = yield* db.use((d) => d.recordScheduleRun(s.id, at, after, values))
+                yield* deliver(s, runId, watchWakeText(s, { changed, now: values }, at))
+                return true
+              })
             if (!r.ok) {
               if (r.lasting) return yield* stop(`It couldn't be checked: ${r.error}`)
               // Further apart while it keeps failing (a server down, a rate limit), never ended by it.
@@ -170,16 +182,16 @@ export class Scheduler extends Context.Service<
               const wait = Math.max(Math.min(every * 2 ** Math.min(failures - 1, 4), Math.max(every, MAX_BACKOFF_MS)), r.retryAfterMs ?? 0)
               return yield* later(at + wait, { error: r.error })
             }
-            // Its first reading (it couldn't be read when set): what changes count from.
+            // Its first reading (it couldn't be read when set): what changes count from, unless it is
+            // already what the bot waits for (a run done, a when met), which wakes it at once.
             const seen = state?.seen
-            if (!seen) return yield* later(at + every, { values: r.values })
+            if (!seen) return alreadyThere(w, r.values) ? yield* wake([], r.values) : yield* later(at + every, { values: r.values })
             const since = changes(seen, r.values)
-            if (!shouldWake(w, since, r.values)) return yield* later(at + every, { values: r.values })
-            const done = finished(w, r.values)
-            const after = done ? { ended: done } : afterRun({ ...s, runs: s.runs + 1 }, at)
-            const runId = yield* db.use((d) => d.recordScheduleRun(s.id, at, after, r.values))
-            yield* deliver(s, runId, watchWakeText(s, { changed: since, now: r.values }, at))
-            return true
+            if (shouldWake(w, since, r.values)) return yield* wake(since, r.values)
+            // A when-watch counts from the last reading that wasn't one it waits for, so going back
+            // to one after leaving it wakes the bot again.
+            const left = w.kind === 'url' && !!w.when && !alreadyThere(w, r.values)
+            return yield* later(at + every, { values: r.values }, left)
           }).pipe(
             // Whatever goes wrong, its next check moves on: a due watch left due would spin the timer.
             Effect.catchCause((cause) =>
@@ -189,8 +201,10 @@ export class Scheduler extends Context.Service<
             )
           )
 
-        const tick: Effect.Effect<number> = Effect.gen(function* () {
-          if (firing || closed) return 0
+        // While a tick is out (watches wait on servers), another does nothing, and doesn't set the
+        // timer either: the soonest run is still due, so it would fire again at once, over and over.
+        const tick: Effect.Effect<number> = Effect.suspend(() => (firing || closed ? Effect.succeed(0) : running))
+        const running: Effect.Effect<number> = Effect.gen(function* () {
           firing = true
           let ran = 0
           let touched = false
@@ -238,7 +252,7 @@ export class Scheduler extends Context.Service<
         const names = (bots: readonly Bot[]) => new Map(bots.map((b) => [b.id, b.name]))
         const line = (s: Schedule, bots: ReadonlyMap<string, string>, jobs: ReadonlyMap<string, string>) =>
           s.watch
-            ? `- ${s.id} · ${bots.get(s.botId) ?? 'a bot'} watches ${watchAddress(s.watch)}${s.jobId ? ` · on “${jobs.get(s.jobId) ?? s.jobId}” [job ${s.jobId}]` : ' · from the chat'} · ${ruleText(s, localTime).replace(/^every/, 'checked every')} · woke ${s.runs}×${s.watchState?.error ? ` · last check failed: ${s.watchState.error}` : ''}${s.watchState?.latest ? `\n  reads: ${Object.entries(s.watchState.latest).filter(([f]) => f !== 'running').map(([f, v]) => `${f}: ${v}`).join('; ')}` : ''}\n  then: “${cut(s.message, LIST_CHARS)}”`
+            ? `- ${s.id} · ${bots.get(s.botId) ?? 'a bot'} watches ${watchAddress(s.watch)}${s.jobId ? ` · on “${jobs.get(s.jobId) ?? s.jobId}” [job ${s.jobId}]` : ' · from the chat'} · ${ruleText(s, localTime).replace(/^every/, 'checked every')} · woke ${s.runs}×${s.watchState?.error ? ` · last check failed: ${s.watchState.error}` : ''}${s.watchState?.latest ? `\n  reads: ${readingsOf(s.watchState.latest).map(([f, v]) => `${f}: ${v}`).join('; ')}` : ''}\n  then: “${cut(s.message, LIST_CHARS)}”`
             : `- ${s.id} · ${bots.get(s.botId) ?? 'a bot'}${s.newJob ? ` · opens a new job “${s.title ?? cut(s.message, 40)}” each run` : s.jobId ? ` · on “${jobs.get(s.jobId) ?? s.jobId}” [job ${s.jobId}]` : ''} · ${ruleText(s, localTime)} · next ${s.nextRunAt ? localTime(s.nextRunAt) : 'none'} · ran ${s.runs}×${s.lastError ? ` · last run failed: ${s.lastError}` : ''}\n  “${cut(s.message, LIST_CHARS)}”`
 
         const deps: ScheduleDeps = {

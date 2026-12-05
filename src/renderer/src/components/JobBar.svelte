@@ -8,7 +8,7 @@
   import { app } from '@/lib/store.svelte'
   import { meter } from '@/lib/meter.svelte'
   import { jobUsageLine, sharesLine } from '@shared/usage'
-  import { nextRunText, ruleText } from '@shared/schedules'
+  import { everyText, nextRunText, readingsOf, ruleText, watchAddress } from '@shared/schedules'
   import BotAvatar, { PRESENCE_LABELS } from './BotAvatar.svelte'
   import Icon from './Icon.svelte'
 
@@ -81,17 +81,33 @@
     {/if}
     {#if scheduledOpen && schedules.length}
       <div class="glass-float absolute top-full right-8 z-40 mt-1 max-h-[min(420px,60vh)] w-[400px] max-w-[80vw] origin-top-right overflow-y-auto rounded-[14px] p-3" transition:pop={{ duration: 150 }} data-job-schedules>
-        <p class="px-1 pb-1.5 text-[12px] text-fg-3">Work the bots set for later. Each run wakes the bot with its message; nothing runs in between.</p>
+        <p class="px-1 pb-1.5 text-[12px] text-fg-3">
+          Work the bots set for later, and what they watch. Each run wakes the bot with its message; a watch wakes it only when what it watches changes. Nothing else runs in between.
+        </p>
         {#each schedules as s (s.id)}
           {@const bot = app.bots.find((b) => b.id === s.botId)}
           <div class="flex items-start gap-2 px-1 py-2 [&+&]:border-t [&+&]:border-line" data-schedule={s.id}>
             {#if bot}<BotAvatar {bot} size={20} />{/if}
             <div class="min-w-0 flex-1">
-              <div class="mono-label mb-0.5 !text-[10.5px]">{nextRunText(s.nextRunAt, app.minute)} · {ruleText(s)}</div>
-              <p class="line-clamp-3 text-[13px] whitespace-pre-wrap text-fg-2">{s.message}</p>
+              {#if s.watch}
+                <div class="mono-label mb-0.5 flex min-w-0 items-center gap-1 !text-[10.5px]" data-job-watch>
+                  <Icon name="eye" size={11} class="shrink-0" /><span class="shrink-0">Watching ·</span><span class="min-w-0 truncate normal-case">{watchAddress(s.watch)}</span>
+                </div>
+                {#if s.watchState?.latest}
+                  <p class="mb-1 line-clamp-2 font-mono text-[11.5px] text-fg-3">
+                    {readingsOf(s.watchState.latest).map(([f, v]) => `${f} ${v}`).join(' · ')}
+                  </p>
+                {/if}
+                <p class="line-clamp-3 text-[13px] whitespace-pre-wrap text-fg-2">{s.message}</p>
+                <p class="mt-0.5 text-[12px] text-fg-3">Checked {s.rule.kind === 'interval' ? everyText(s.rule.everyMs) : ruleText(s)}</p>
+                {#if s.watchState?.error}<p class="mt-0.5 text-[12px] text-danger">Last check failed: {s.watchState.error}</p>{/if}
+              {:else}
+                <div class="mono-label mb-0.5 !text-[10.5px]">{nextRunText(s.nextRunAt, app.minute)} · {ruleText(s)}</div>
+                <p class="line-clamp-3 text-[13px] whitespace-pre-wrap text-fg-2">{s.message}</p>
+              {/if}
               {#if s.lastError}<p class="mt-0.5 text-[12px] text-danger">Last run failed: {s.lastError}</p>{/if}
             </div>
-            <button class="icon-btn size-7 shrink-0 hover:!text-danger" use:tip={'Cancel this schedule'} aria-label="Cancel this schedule" data-schedule-cancel onclick={() => void app.cancelSchedule(s.id)}>
+            <button class="icon-btn size-7 shrink-0 hover:!text-danger" use:tip={s.watch ? 'Stop watching' : 'Cancel this schedule'} aria-label={s.watch ? 'Stop watching' : 'Cancel this schedule'} data-schedule-cancel onclick={() => void app.cancelSchedule(s.id)}>
               <Icon name="x" size={14} />
             </button>
           </div>

@@ -11,6 +11,11 @@
 // Fetching is narrow on purpose: http(s) only, no cookies (Node's fetch, not the app's session),
 // a time limit, a size limit, and no redirects when a secret is sent, so a secret goes only to the
 // address the user approved.
+//
+// What a check reads comes from outside: every value is scrubbed of the user's secrets (a page
+// that echoes a header back must not hand a bot its token), and loses its angle brackets, so no
+// value can close the <watched> fence it is shown to a bot in.
+import { Script, createContext } from 'node:vm'
 import type { Watch } from '@shared/schedules'
 import { stableJson } from './agent/stuck'
 
@@ -25,16 +30,27 @@ export interface CheckDeps {
   fetch: (url: string, init: { headers: Record<string, string>; redirect: 'follow' | 'manual'; signal: AbortSignal }) => Promise<Response>
   /** `{{secret:name}}` in a header made its value, or an error naming a missing secret. */
   withSecrets: (text: string) => { text: string } | { error: string }
+  /** Masks the user's saved secrets in text read back (agent/secrets.ts scrubSecrets). */
+  scrub?: (text: string) => string
+  /** Where GitHub's API is (tests: a local server). */
+  githubApi?: string
 }
 
 export const CHECK_TIMEOUT_MS = 20_000
+/** The longest a bot's pattern may run over a page: a bad one mustn't hang the app. */
+export const MATCH_TIMEOUT_MS = 250
 export const MAX_BODY = 1_000_000
 /** How long a value is kept and shown; longer ones are cut. */
 const VALUE_CHARS = 120
 const GITHUB_API = 'https://api.github.com'
 
+/** A value as kept and shown: one line, no angle brackets (they could close a <watched> fence), cut short. */
 const clip = (s: string) => {
-  const line = s.replace(/\s+/g, ' ').trim()
+  const line = s
+    .replace(/\s+/g, ' ')
+    .replace(/</g, '‹')
+    .replace(/>/g, '›')
+    .trim()
   return line.length > VALUE_CHARS ? `${line.slice(0, VALUE_CHARS - 1)}…` : line
 }
 
@@ -46,6 +62,16 @@ export const atPath = (value: unknown, path: string): unknown => {
     v = (v as Record<string, unknown>)[key]
   }
   return v
+}
+
+/** What `re` matches in `text` (its first group if it has one), with a time limit; null for none. */
+export const matchWithin = (re: RegExp, text: string, ms = MATCH_TIMEOUT_MS): { found: string | null } | { error: string } => {
+  try {
+    const m = new Script('re.exec(text)').runInContext(createContext({ re, text }), { timeout: ms }) as RegExpExecArray | null
+    return { found: m ? (m[1] ?? m[0]) : null }
+  } catch {
+    return { error: `The pattern took longer than ${ms} ms over the page: make it simpler.` }
+  }
 }
 
 const shown = (v: unknown) => (v === undefined ? '(missing)' : typeof v === 'string' ? clip(v) : clip(stableJson(v)))
@@ -120,6 +146,7 @@ export const readWatch = (what: string, spec: WatchSpec): { watch: Watch } | { e
   const fields = [...new Set((spec.fields ?? []).map((f) => f.trim()).filter(Boolean))]
   if (fields.length > MAX_FIELDS) return { error: `At most ${MAX_FIELDS} fields.` }
   if (fields.includes('match')) return { error: '“match” names what the pattern finds: call the field something else.' }
+  if (fields.some((f) => /[<>\n]/.test(f) || f.length > 80)) return { error: 'Fields are dotted paths into the JSON, like status or items.0.state.' }
   const match = spec.match?.trim() || undefined
   if (match) {
     try {
@@ -202,7 +229,9 @@ const get = async (deps: CheckDeps, url: string, headers: Record<string, string>
   if (Number.isFinite(size) && size > MAX_BODY) return { ok: false, error: `The answer is ${Math.round(size / 1000)} kB; at most ${MAX_BODY / 1000} kB is read.`, lasting: true }
   let text: string
   try {
-    text = (await res.text()).slice(0, MAX_BODY)
+    // Scrubbed whole, before anything is read out of it or cut short: a secret it echoes stays masked.
+    const raw = (await res.text()).slice(0, MAX_BODY)
+    text = deps.scrub ? deps.scrub(raw) : raw
   } catch (e) {
     return { ok: false, error: `The answer was cut off: ${(e as Error)?.message ?? e}`, lasting: false }
   }
@@ -259,12 +288,13 @@ export const checkWatch = async (w: Watch, deps: CheckDeps): Promise<CheckResult
       } catch {
         return { ok: false, error: `“${w.match}” isn't a valid pattern.`, lasting: true }
       }
-      const m = re.exec(r.text)
-      values.match = m ? clip(m[1] ?? m[0]) : '(no match)'
+      const m = matchWithin(re, r.text)
+      if ('error' in m) return { ok: false, error: m.error, lasting: true }
+      values.match = m.found !== null ? clip(m.found) : '(no match)'
     }
     return { ok: true, values }
   }
-  const api = `${GITHUB_API}/repos/${w.repo}`
+  const api = `${deps.githubApi ?? GITHUB_API}/repos/${w.repo}`
   const headers = githubHeaders(w.token)
   if (w.kind === 'github_run') {
     const r = await get(deps, `${api}/actions/runs/${w.runId}`, headers, secret)

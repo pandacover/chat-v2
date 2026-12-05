@@ -247,13 +247,15 @@ export const makeSchedulesDb = ({ all, one, run, transaction }: Sql) => {
       }),
     /**
      * A watch's check that woke no one: the values it read (the first ones become what changes are
-     * counted from) or why it couldn't, and when it checks next. Not a run.
+     * counted from, as do these with `rebase`) or why it couldn't, and when it checks next. Not a run.
      */
-    watchChecked: (id: string, at: number, out: { values: Record<string, string> } | { error: string }, next: number) =>
+    watchChecked: (id: string, at: number, out: { values: Record<string, string> } | { error: string }, next: number, rebase = false) =>
       transaction(() => {
         if ('values' in out)
           run(
-            `update schedules set watch_latest = ?, watch_seen = coalesce(watch_seen, ?), watch_checked_at = ?, watch_error = null, watch_failures = 0, next_run_at = ?, updated_at = ? where id = ? and status = 'active'`,
+            `update schedules set watch_latest = ?, watch_seen = case when ? = 1 then ? else coalesce(watch_seen, ?) end, watch_checked_at = ?, watch_error = null, watch_failures = 0, next_run_at = ?, updated_at = ? where id = ? and status = 'active'`,
+            JSON.stringify(out.values),
+            rebase ? 1 : 0,
             JSON.stringify(out.values),
             JSON.stringify(out.values),
             at,

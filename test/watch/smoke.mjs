@@ -23,13 +23,23 @@ const require = createRequire(import.meta.url)
 const { _electron } = require(resolve(pwDir))
 mkdirSync(outDir, { recursive: true })
 
-// The status page: its answer is whatever `status` says now; every request is counted.
+// The status page: its answer is whatever `status` says now (404 once `gone`); every request is
+// counted. And GitHub's API for one pull request, acme/app#42, and its checks.
 const status = { status: 'down', version: '2.3.0' }
+let gone = false
+const pr = { state: 'open', merged: false, draft: false, head: { sha: 'c0ffee1234567' } }
+let checks = [{ status: 'completed', conclusion: 'success' }, { status: 'in_progress', conclusion: null }]
 const requests = []
 const server = createServer((req, res) => {
   requests.push({ url: req.url, at: Date.now(), cookie: req.headers.cookie ?? null })
-  res.writeHead(200, { 'content-type': 'application/json' })
-  res.end(JSON.stringify({ ...status, checkedBy: 'smoke' }))
+  const answer = (code, body) => {
+    res.writeHead(code, { 'content-type': 'application/json' })
+    res.end(JSON.stringify(body))
+  }
+  if (req.url === '/repos/acme/app/pulls/42') return answer(200, pr)
+  if (req.url?.startsWith('/repos/acme/app/commits/c0ffee1234567/check-runs')) return answer(200, { check_runs: checks })
+  if (gone) return answer(404, { message: 'Not Found' })
+  answer(200, { ...status, checkedBy: 'smoke' })
 })
 await new Promise((r) => server.listen(0, '127.0.0.1', r))
 const base = `http://127.0.0.1:${server.address().port}`
@@ -42,7 +52,7 @@ mkdirSync(data)
 writeFileSync(join(data, 'config.json'), JSON.stringify({ titleModel: '', memoryModel: '' }))
 
 const TOKEN = 'stk_CANARY_' + 'Q7'.repeat(24) + '_END'
-const env = { ...process.env, CHAT_V2_HEADLESS: '1', CHAT_V2_FAKE_QUERY: join(work, 'q.cjs'), OPENAI_API_KEY: 'sk-test', CHAT_V2_WATCH_EVERY_MS: '2000', WATCH_BASE: base }
+const env = { ...process.env, CHAT_V2_HEADLESS: '1', CHAT_V2_FAKE_QUERY: join(work, 'q.cjs'), OPENAI_API_KEY: 'sk-test', CHAT_V2_WATCH_EVERY_MS: '2000', CHAT_V2_GITHUB_API: base, WATCH_BASE: base }
 delete env.ELECTRON_RUN_AS_NODE
 const app = await _electron.launch({ executablePath: require(join(repo, 'node_modules/electron')), args: [repo, `--user-data-dir=${data}`], env })
 const log = []
@@ -127,7 +137,7 @@ ok(requests.every((r) => r.cookie === null), 'checks carry no cookies')
 
 // 3. Settings › Scheduled shows it: address, how often, what it read, when.
 await page.keyboard.press(process.platform === 'darwin' ? 'Meta+,' : 'Control+,')
-await page.locator('button', { hasText: 'Scheduled' }).first().click()
+await page.locator('nav[aria-label="Settings sections"] button', { hasText: 'Scheduled' }).click()
 await until(() => page.locator('[data-watch]').count().then((n) => n === 1), 'Settings › Scheduled lists the watch')
 await until(() => page.locator('[data-watch-values]').textContent().then((t) => (t ?? '').includes('down') && (t ?? '').includes('2.3.0')), 'with what it read last')
 await shots('2-settings', '#settings-scheduled')
@@ -187,13 +197,53 @@ await until(() => Promise.resolve(watches()[1]?.watch_error != null), 'its check
 ok(watches()[1].status === 'active', 'a failing check never ends it')
 
 await page.keyboard.press(process.platform === 'darwin' ? 'Meta+,' : 'Control+,')
-await page.locator('button', { hasText: 'Scheduled' }).first().click()
+await page.locator('nav[aria-label="Settings sections"] button', { hasText: 'Scheduled' }).click()
 await until(() => page.locator('[data-watch-error]').count().then((n) => n === 1), 'Settings shows the failing check')
 await shots('6-settings-error', '#settings-scheduled')
 
 // 6. Stop from Settings.
-await page.locator('[data-watch] [data-schedule-cancel]').first().click()
+await page.locator('[data-watch]', { hasText: '127.0.0.1:9' }).locator('[data-schedule-cancel]').click()
 await until(() => page.locator('[data-watch]').count().then((n) => n === 1), 'Stop ends a watch')
+await page.keyboard.press('Escape')
+await sleep(300)
+
+// 6b. The status page goes away for good: the watch stops, and Tomo hears it once, as a card.
+gone = true
+await until(() => page.locator('[data-watch-wake]', { hasText: 'stopped being watched' }).count().then((n) => n === 1), 'a page gone for good stops its watch, said once in the chat', 20_000)
+ok((await page.locator('[data-watch-wake]', { hasText: 'stopped being watched' }).textContent()).includes('HTTP 404'), 'the card says why')
+await sleep(400)
+await shots('7-stopped-card', '[data-post]:has([data-watch-wake]:has-text("stopped being watched"))')
+ok(watches()[0].status === 'done', 'and it has ended')
+
+// 6c. A job watches a pull request: the job bar lists it; the bot wakes once all its checks are done.
+await say('start a pr job')
+await until(() => chatText().then((t) => t.includes('Started the PR job.')), 'Tomo starts a job to watch PR 42')
+await until(() => page.locator('[data-section] button', { hasText: 'Review PR 42' }).count().then((n) => n >= 1), 'the job shows in the sidebar')
+await page.locator('[data-section] button', { hasText: 'Review PR 42' }).first().evaluate((b) => b.click())
+await until(() => page.locator('[data-job-schedules-toggle]').count().then((n) => n === 1), "the job's bar shows its watch", 20_000)
+await page.locator('[data-job-schedules-toggle]').click()
+await until(() => page.locator('[data-job-watch]').count().then((n) => n === 1), 'opened, it lists the watch')
+ok((await page.locator('[data-job-schedules]').textContent()).includes('github.com/acme/app/pull/42'), 'by its address')
+await shots('8-jobbar', '[data-job-schedules]')
+await page.locator('[data-job-schedules-toggle]').click()
+await sleep(300)
+const prChecks = requests.filter((r) => r.url?.includes('check-runs')).length
+await until(async () => requests.filter((r) => r.url?.includes('check-runs')).length >= prChecks + 2, 'its checks are read while one still runs')
+ok((await page.locator('[data-watch-wake]').count()) === 0, 'and nothing wakes the bot while one runs')
+checks = [{ status: 'completed', conclusion: 'success' }, { status: 'completed', conclusion: 'failure' }]
+await until(() => page.locator('[data-watch-changes]').count().then((n) => n >= 1), 'all done: the bot is woken in the job, with how they went', 20_000)
+ok((await page.locator('[data-watch-changes]').last().innerText()).replace(/\s+/g, '').includes('1passed·1running→1failed·1passed'), 'the card shows the checks before and after')
+await sleep(400)
+await shots('9-job-wake', '[data-post]:has([data-watch-changes])')
+await setSize(820, 760)
+await sleep(400)
+await shots('9b-job-wake-narrow', '[data-post]:has([data-watch-changes])')
+await setSize(1280, 840)
+await sleep(300)
+await page.keyboard.press(process.platform === 'darwin' ? 'Meta+,' : 'Control+,')
+await page.locator('nav[aria-label="Settings sections"] button', { hasText: 'Scheduled' }).click()
+await until(() => page.locator('[data-watch]', { hasText: 'pull/42' }).count().then((n) => n === 1), 'Settings lists the PR watch')
+await shots('10-settings-pr', '[data-watch]:has-text("pull/42")')
 await page.keyboard.press('Escape')
 
 // 7. The token is nowhere in the page or the data folder.

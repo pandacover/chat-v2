@@ -282,9 +282,13 @@ const makeRuntime = () => {
   // Workers: the team tools, reports and presence (services/Team.ts), over the same Chat.
   const team = Team.layer.pipe(Layer.provide(Layer.mergeAll(chat, providers, computer)), Layer.provide(Layer.succeed(Broadcaster, broadcaster)))
   // Bots' own future work (services/Scheduler.ts): the schedule tools, and the timer that runs them.
-  // CHAT_V2_WATCH_EVERY_MS (tests only): every watch checks this often, instead of every few minutes.
+  // CHAT_V2_WATCH_EVERY_MS and CHAT_V2_GITHUB_API (tests only): every watch checks this often,
+  // instead of every few minutes, and GitHub's API is a local server.
   const watchEvery = Number(process.env.CHAT_V2_WATCH_EVERY_MS)
-  const scheduler = Scheduler.layerWith(Number.isFinite(watchEvery) && watchEvery > 0 ? { watchEveryMs: watchEvery } : {}).pipe(Layer.provide(Layer.mergeAll(team, chat, providers, computer)), Layer.provide(Layer.succeed(Broadcaster, broadcaster)))
+  const scheduler = Scheduler.layerWith({
+    ...(Number.isFinite(watchEvery) && watchEvery > 0 ? { watchEveryMs: watchEvery } : {}),
+    ...(process.env.CHAT_V2_GITHUB_API ? { githubApi: process.env.CHAT_V2_GITHUB_API } : {})
+  }).pipe(Layer.provide(Layer.mergeAll(team, chat, providers, computer)), Layer.provide(Layer.succeed(Broadcaster, broadcaster)))
   // The video tools (agent/video.ts): frames decoded in a short-lived worker view (video.ts), transcripts from Scribe.
   const videos = videosLayer({ probe: probeVideo, frames: videoFrames }).pipe(Layer.provide(Layer.mergeAll(chat, providers, computer)))
   // The daily memory review (reconciler.ts), when the app is idle.

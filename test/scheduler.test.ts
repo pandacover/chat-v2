@@ -241,9 +241,11 @@ const script: Script = async function* (t) {
 
 /** A fresh data folder (or `dir` as an earlier run left it: the app started again), on a clock the test moves. */
 /** The web, as watches see it in these tests: an answer per address (none: 404), and every address asked. */
-const web: { routes: Record<string, () => Response>; asked: string[] } = { routes: {}, asked: [] }
+const web: { routes: Record<string, () => Response>; asked: string[]; gate: Promise<void> | null } = { routes: {}, asked: [], gate: null }
 const webFetch = async (url: string) => {
   web.asked.push(url)
+  // A slow server: answers once the gate opens.
+  if (web.gate) await web.gate
   return web.routes[url]?.() ?? new Response('Not here', { status: 404 })
 }
 
@@ -606,6 +608,68 @@ describe('watches', () => {
     expect((await t.schedules(true))[0]).toMatchObject({ status: 'done' })
     t.clock.now += 10 * MIN
     expect(await t.tick()).toBe(0)
+    await t.dispose()
+  })
+})
+
+describe('watches, settling', () => {
+  test('a when-watch wakes each time it comes back to what is asked, and a first reading already there wakes at once', async () => {
+    const api = 'https://status.test/when'
+    let now = 'down'
+    web.routes = { [api]: () => json({ status: now }) }
+    const t = setup()
+    await t.send(`watch {"what":"${api}","fields":["status"],"when_field":"status","when_is":["up"],"message":"Say it is up"}`)
+    await t.until(async () => (await t.idle()) && t.lastBy('Tomo') >= 1, 'the reply')
+    const step = async (status: string, woke: number) => {
+      now = status
+      t.clock.now += 10 * MIN
+      expect(await t.tick()).toBe(woke)
+      await t.until(() => t.idle(), 'quiet')
+    }
+    await step('up', 1)
+    await step('down', 0)
+    await step('degraded', 0)
+    await step('up', 1)
+    expect((await t.schedules())[0]).toMatchObject({ runs: 2, watchState: { seen: { status: 'up' } } })
+
+    // Set while the server was down; its first reading is already done: woken at once, and ended.
+    const run = 'https://api.github.com/repos/acme/app/actions/runs/91'
+    web.routes[run] = () => new Response('busy', { status: 502 })
+    await t.send('watch {"what":"https://github.com/acme/app/actions/runs/91","message":"Report it"}')
+    await t.until(async () => (await t.idle()) && t.lastBy('Tomo') >= 4, 'the reply')
+    const id = (await t.schedules()).find((s) => s.watch?.kind === 'github_run')!.id
+    web.routes[run] = () => json({ status: 'completed', conclusion: 'failure' })
+    t.clock.now += 10 * MIN
+    expect(await t.tick()).toBe(1)
+    await t.until(() => t.idle(), 'quiet')
+    expect((await t.schedules(true)).find((s) => s.id === id)).toMatchObject({ status: 'done', endedReason: 'The run finished (failure).' })
+    await t.dispose()
+  })
+
+  test('a watch stopped while its check is out wakes no one; a slow check never spins the timer', async () => {
+    const api = 'https://status.test/slow'
+    let release = () => {}
+    let answer = 'down'
+    web.routes = { [api]: () => json({ status: answer }) }
+    const t = setup()
+    await t.send(`watch {"what":"${api}","fields":["status"],"message":"m"}`)
+    await t.until(async () => (await t.idle()) && t.lastBy('Tomo') >= 1, 'the reply')
+    const [s] = await t.schedules()
+    // The next check hangs until released, and finds a change.
+    const asked = web.asked.length
+    web.gate = new Promise<void>((r) => (release = r))
+    answer = 'up'
+    t.clock.now += 10 * MIN
+    const ticking = t.tick()
+    await t.until(() => web.asked.length > asked, 'the check is out')
+    // Another tick meanwhile does nothing.
+    expect(await t.tick()).toBe(0)
+    await t.run(Scheduler.use((x) => x.cancel(s!.id)))
+    release()
+    expect(await ticking).toBe(0)
+    web.gate = null
+    expect((await t.schedules(true))[0]).toMatchObject({ status: 'cancelled', runs: 0 })
+    expect(t.replies().length).toBe(1)
     await t.dispose()
   })
 })
