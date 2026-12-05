@@ -71,6 +71,21 @@
   )
   const stopping = $derived(busy && !answering && !sendsWhileBusy)
 
+  // Tomo approving for the user (main/agent/deputy.ts): where the deputy would answer this chat's
+  // approvals, as services/Chat.ts decides it: the job's words first, else the primary's for
+  // everything (Tomo's own chat and new chats included).
+  const approvalJob = $derived(app.view?.session.jobId ? (app.jobs.find((j) => j.id === app.view!.session.jobId) ?? null) : null)
+  const approverWords = $derived(approvalJob?.approvesForUser ?? app.primaryBot?.approvesForUser ?? null)
+  const approverOnJob = $derived(!!approvalJob?.approvesForUser)
+  const approverName = $derived(app.primaryBot?.name ?? 'Tomo')
+  const approverTip = $derived(
+    approverWords
+      ? `${approverName} approves for you ${approverOnJob ? 'on this job' : 'everywhere'}. You said: “${approverWords}”. It approves what that and the task cover; anything else, and anything irreversible, still asks you.`
+      : ''
+  )
+  const stopApproving = () =>
+    void (approverOnJob && approvalJob ? app.stopApproving(approvalJob.id) : app.stopApprovingEverywhere())
+
   export const focus = () => textarea?.focus()
 
   /** Adds a block (such as a quoted reply) after the draft, as one undoable step. */
@@ -334,6 +349,17 @@
       {#each tools as t (t.id)}<Icon name={t.icon} size={14} />{:else}<Icon name="sliders" size={14} />{/each}
     </button>
     {#if computerOn}<PointButton onadded={() => textarea?.focus()} />{/if}
+    {#if approverWords}
+      <!-- Approvals here go to Tomo first: the words it acts on are on hover, and × hands them back. -->
+      <span class="approver" data-approver transition:fade={{ duration: 140 }}>
+        <span class="flex min-w-0 items-center gap-1.5" use:tip={approverTip}>
+          <Icon name="shieldCheck" size={14} />
+          <span class="hidden truncate @[460px]:inline">{approverName} approves for you</span>
+          <span class="sr-only @[460px]:hidden">{approverName} approves for you</span>
+        </span>
+        <button class="approver-x" aria-label="Ask me instead" data-approver-stop use:tip={'Ask me instead'} onclick={stopApproving}><Icon name="x" size={12} /></button>
+      </span>
+    {/if}
     <span class="ml-auto"></span>
     <ModelPicker placement="up" value={model} onchange={onmodel} />
     <button
@@ -433,5 +459,38 @@
   .tools:hover {
     background: var(--wash);
     color: var(--fg-2);
+  }
+  /* Approvals go to Tomo first: a blue pill, as for "the assistant is driving". */
+  .approver {
+    display: inline-flex;
+    flex: 0 1 auto;
+    min-width: 0;
+    align-items: center;
+    gap: 4px;
+    height: 28px;
+    margin-left: 2px;
+    padding: 0 4px 0 9px;
+    border-radius: 999px;
+    background: var(--blue-wash);
+    color: var(--blue-fg);
+    font-size: 12.5px;
+    font-weight: 500;
+    white-space: nowrap;
+  }
+  .approver-x {
+    display: grid;
+    flex: none;
+    place-items: center;
+    width: 20px;
+    height: 20px;
+    border-radius: 999px;
+    opacity: 0.7;
+    transition:
+      background-color 150ms,
+      opacity 150ms;
+  }
+  .approver-x:hover {
+    opacity: 1;
+    background: color-mix(in srgb, var(--blue) 16%, transparent);
   }
 </style>

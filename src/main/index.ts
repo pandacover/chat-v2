@@ -34,6 +34,7 @@ import { Reconciler } from './services/Reconciler'
 import { Team } from './services/Team'
 import { Scheduler } from './services/Scheduler'
 import { ElevenLabs } from './services/ElevenLabs'
+import { Speech } from './services/Speech'
 import { videosLayer } from './services/Videos'
 import { probeVideo, videoFrames } from './video'
 import { type SecretCipher, SettingsStore } from './services/SettingsStore'
@@ -257,7 +258,9 @@ const makeRuntime = () => {
   // Sign in with ChatGPT: its tokens encrypted like API keys, the sign-in page opened in the browser.
   const chatgpt = makeChatGpt(join(root, 'chatgpt.json'), cipher, { openExternal: (url) => shell.openExternal(url), fetch: (url, init) => net.fetch(url, init) })
   const base = Layer.mergeAll(db, settings, mcp, paths, ChatGpt.layer(chatgpt))
-  const providers = Layer.mergeAll(Agent.layer(agentDeps(root, chatgpt)), ElevenLabs.layer, Attachments.layerWith(shrinkImage, probeVideo), Browser.layer(emitBrowser, (id) => webContents.fromId(id))).pipe(
+  // Voice input: OpenAI on the app's sign-in, ElevenLabs as the choice or the fallback (services/Speech.ts).
+  const speech = Speech.layer({ fetch: (url, init) => net.fetch(url, init), userAgent: `tomo/${app.getVersion()}` }).pipe(Layer.provideMerge(ElevenLabs.layer))
+  const providers = Layer.mergeAll(Agent.layer(agentDeps(root, chatgpt)), speech, Attachments.layerWith(shrinkImage, probeVideo), Browser.layer(emitBrowser, (id) => webContents.fromId(id))).pipe(
     Layer.provideMerge(base)
   )
   const computer = computerLayer.pipe(Layer.provide(base))

@@ -5,6 +5,7 @@
   import { onDestroy, onMount } from 'svelte'
   import { extraLine, formatMoney, formatPercent, fullest, noticeText, resetPhrase, tone, whenPhrase } from '@shared/usage'
   import { fade } from '@/lib/motion'
+  import { TIP_DELAY } from '@/lib/tooltip'
   import { meter } from '@/lib/meter.svelte'
   import Icon from './Icon.svelte'
   import UsageBar from './UsageBar.svelte'
@@ -33,7 +34,7 @@
       pos = { left: Math.max(8, Math.min(innerWidth - WIDTH - 8, r.left)), bottom: innerHeight - r.top + 8 }
       now = Date.now()
       open = true
-    }, 200)
+    }, TIP_DELAY)
   }
   const hide = () => {
     clearTimeout(timer)
@@ -89,7 +90,7 @@
 {/if}
 
 {#if open && v}
-  <div role="tooltip" class="glass-float fixed z-[100] rounded-[14px] px-3.5 py-3 text-[12.5px] leading-snug text-fg-2" style="left: {pos.left}px; bottom: {pos.bottom}px; width: {WIDTH}px">
+  <div role="tooltip" class="popover-surface fixed z-[100] rounded-[14px] px-3.5 py-3 text-[12.5px] leading-snug text-fg-2" style="left: {pos.left}px; bottom: {pos.bottom}px; width: {WIDTH}px">
     {#if v.auth === 'apiKey'}
       <div class="font-medium text-fg">API key spend</div>
       <div class="mt-2 grid grid-cols-[1fr_auto] gap-x-3 gap-y-1">

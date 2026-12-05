@@ -416,6 +416,9 @@ export interface Settings {
   effort: Effort
   /** Replies run on a ChatGPT sign-in (the user's plan), or on an OpenAI API key. */
   auth: 'login' | 'apiKey'
+  /** Who transcribes voice input: OpenAI, on the sign-in above (or a saved API key), or ElevenLabs Scribe. */
+  sttProvider: 'openai' | 'elevenlabs'
+  /** The chosen provider's speech model. */
   sttModel: string
   sttLanguage: string
   artifactsEnabled: boolean

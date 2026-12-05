@@ -5,6 +5,7 @@
   import BarActions from './components/BarActions.svelte'
   import BrowserPanel from './components/BrowserPanel.svelte'
   import ChatView from './components/ChatView.svelte'
+  import ConfirmDialog from './components/ConfirmDialog.svelte'
   import FindModal from './components/FindModal.svelte'
   import Icon from './components/Icon.svelte'
   import PanelHome from './components/PanelHome.svelte'
@@ -220,6 +221,7 @@
   {#if app.findOpen}
     <FindModal />
   {/if}
+  <ConfirmDialog />
 {/if}
 
 <div class="pointer-events-none fixed inset-x-0 bottom-6 z-[70] flex flex-col items-center gap-2 px-4">

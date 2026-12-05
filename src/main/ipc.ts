@@ -19,6 +19,7 @@ import { ComputerUse } from './computer'
 import { Db, type DbApi } from './services/Db'
 import { isSensitive } from './memory'
 import { ElevenLabs } from './services/ElevenLabs'
+import { Speech } from './services/Speech'
 import { Jobs } from './services/Jobs'
 import { EFFORTS, SettingsStore } from './services/SettingsStore'
 import { ChatGpt } from './services/ChatGpt'
@@ -30,7 +31,7 @@ import { Reconciler } from './services/Reconciler'
 import { Team } from './services/Team'
 import { Scheduler } from './services/Scheduler'
 
-export type MainServices = Db | ChatGpt | Chat | Jobs | Team | Scheduler | Attachments | SettingsStore | McpStore | Agent | ElevenLabs | Browser | ComputerUse | Usage | Reconciler
+export type MainServices = Db | ChatGpt | Chat | Jobs | Team | Scheduler | Attachments | SettingsStore | McpStore | Agent | ElevenLabs | Speech | Browser | ComputerUse | Usage | Reconciler
 
 /** A change to a bot from Settings: blank instructions or an unknown model or effort are refused rather than saved. */
 const botPatch = (v: unknown): BotPatch => {
@@ -348,7 +349,7 @@ const handlers: Record<string, Handler> = {
     }),
 
   'stt:microphone': () => Effect.promise(microphoneAccess),
-  'stt:transcribe': (audio: ArrayBuffer, mime) => ElevenLabs.use((e) => e.transcribe(new Uint8Array(audio), str(mime, 'mime'))),
+  'stt:transcribe': (audio: ArrayBuffer, mime) => Speech.use((s) => s.transcribe(new Uint8Array(audio), str(mime, 'mime'))),
 
   'artifacts:publish': (html) => Effect.sync(() => publishArtifact(str(html, 'html'))),
 

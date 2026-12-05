@@ -3,6 +3,7 @@ import { Context, Effect, Layer } from 'effect'
 import { DEFAULT_MODEL, SMALL_MODEL, isOpenAIModel } from '@shared/models'
 import type { Effort, Settings, SettingsPatch, SettingsView } from '@shared/types'
 import { ConfigError, MissingApiKey, errorMessage } from '../errors'
+import { ELEVENLABS_STT_MODEL, OPENAI_STT_MODEL, isElevenLabsModel } from '../stt'
 import { AppPaths } from './AppPaths'
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -10,7 +11,8 @@ export const DEFAULT_SETTINGS: Settings = {
   systemPrompt: 'You are a helpful, concise assistant. Format answers with Markdown.',
   effort: 'medium',
   auth: 'login',
-  sttModel: 'scribe_v2',
+  sttProvider: 'openai',
+  sttModel: OPENAI_STT_MODEL,
   sttLanguage: '',
   artifactsEnabled: true,
   titleModel: SMALL_MODEL,
@@ -35,12 +37,23 @@ export const normalizeSettings = (raw: unknown): Settings => {
     return v === '' || isOpenAIModel(v) ? v : DEFAULT_SETTINGS[k]
   }
   const model = str('defaultModel', '').trim()
+  // Voice moved from ElevenLabs to OpenAI: a Scribe model kept from before goes with ElevenLabs only.
+  const sttProvider = input.sttProvider === 'elevenlabs' ? 'elevenlabs' : 'openai'
+  const sttModel = str('sttModel', '').trim()
   return {
     defaultModel: isOpenAIModel(model) ? model : DEFAULT_SETTINGS.defaultModel,
     systemPrompt: str('systemPrompt', DEFAULT_SETTINGS.systemPrompt),
     effort: EFFORTS.find((e) => e === input.effort) ?? DEFAULT_SETTINGS.effort,
     auth: input.auth === 'apiKey' ? 'apiKey' : 'login',
-    sttModel: str('sttModel', DEFAULT_SETTINGS.sttModel).trim() || DEFAULT_SETTINGS.sttModel,
+    sttProvider,
+    sttModel:
+      sttProvider === 'elevenlabs'
+        ? isElevenLabsModel(sttModel)
+          ? sttModel
+          : ELEVENLABS_STT_MODEL
+        : sttModel && !isElevenLabsModel(sttModel)
+          ? sttModel
+          : OPENAI_STT_MODEL,
     sttLanguage: str('sttLanguage', DEFAULT_SETTINGS.sttLanguage).trim(),
     artifactsEnabled: bool('artifactsEnabled', DEFAULT_SETTINGS.artifactsEnabled),
     titleModel: optionalModel('titleModel'),
